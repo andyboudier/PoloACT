@@ -48,7 +48,7 @@ export default function SignInTest({ auth, handicapOptions, linkedPlayer = null,
   // import would run that on load and throw before anything rendered.
   useEffect(() => {
     let alive = true;
-    import('./authFirebase')
+    import('./auth-provider')
       .then((m) => m.installClubAuth().then(() => {
         if (!alive) return;
         setLive(!!m.SIGN_IN_LIVE);

@@ -14,8 +14,10 @@ import {
   GoogleAuthProvider, FacebookAuthProvider, OAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult,
   linkWithPopup, fetchSignInMethodsForEmail,
   signOut as fbSignOut, setPersistence, browserLocalPersistence,
+  updatePassword, linkWithCredential, EmailAuthProvider, reauthenticateWithCredential,
+  reauthenticateWithPopup, deleteUser, verifyPasswordResetCode, confirmPasswordReset, applyActionCode,
 } from 'firebase/auth';
-import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { auth as fbAuth, db } from './firebase';
 import { FIXED_ADMIN_EMAILS, APPLE_SIGN_IN_ENABLED } from './demoConfig';
 import { announceAuthChange } from './auth';
@@ -129,6 +131,66 @@ const provider = {
     await setDoc(doc(db, 'users', provider.user.uid), v, { merge: true });
     provider.profile = { ...(provider.profile || {}), ...v };
     announceAuthChange();
+  },
+  // The member's own picture (Home → Your profile): a small data URL, 'none'
+  // for initials, or '' for the sign-in's own. Kept apart from saveProfile so
+  // it never moves `updated`, which the profile ↔ record reconcile compares.
+  async savePhoto(photo) {
+    if (!provider.user) throw new Error('Sign in first.');
+    const value = String(photo || '');
+    if (value && value !== 'none' && !/^data:image\/(jpeg|png|webp);base64,/.test(value)) throw new Error('That is not a picture.');
+    if (value.length > 300000) throw new Error('That picture is too large.');
+    await setDoc(doc(db, 'users', provider.user.uid), { photo: value }, { merge: true });
+    provider.profile = { ...(provider.profile || {}), photo: value };
+    announceAuthChange();
+  },
+  // A new password, or a first one for an account that began with Google,
+  // Facebook or Apple. Firebase may ask for a recent sign-in first; the app
+  // shows that (auth/requires-recent-login) and offers the reset email.
+  async changePassword(newPassword) {
+    const u = fbAuth.currentUser;
+    if (!u) throw new Error('Sign in first.');
+    const pw = String(newPassword || '');
+    if (pw.length < 8) throw new Error('Use at least 8 characters.');
+    const hasPassword = (u.providerData || []).some((d) => d && d.providerId === 'password');
+    if (hasPassword) await updatePassword(u, pw);
+    else {
+      if (!u.email) throw new Error('This account has no email address to set a password on.');
+      await linkWithCredential(u, EmailAuthProvider.credential(u.email, pw));
+    }
+    provider.user = snapshotUser(fbAuth.currentUser);
+    announceAuthChange();
+  },
+  // Delete my account. Firebase deletes only a fresh sign-in, so the member
+  // confirms first — their password, or the provider's pop-up again — then
+  // the app's before(uid) unlinks the club's player record, and the profile
+  // and the sign-in go. The demo has no Apple token to revoke: Apple is off
+  // unless VITE_AUTH_APPLE is set, and a demo account holds nothing real.
+  async deleteAccount({ password, before } = {}) {
+    const u = fbAuth.currentUser;
+    if (!u) throw new Error('Sign in first.');
+    const ids = (u.providerData || []).map((d) => d && d.providerId);
+    if (password) {
+      if (!u.email) throw new Error('This account has no email address.');
+      await reauthenticateWithCredential(u, EmailAuthProvider.credential(u.email, String(password)));
+    } else if (ids.includes('google.com')) await reauthenticateWithPopup(u, new GoogleAuthProvider());
+    else if (ids.includes('facebook.com')) await reauthenticateWithPopup(u, new FacebookAuthProvider());
+    else if (ids.includes('apple.com')) await reauthenticateWithPopup(u, new OAuthProvider('apple.com'));
+    else throw new Error('Enter your password to confirm.');
+    if (before) await before(u.uid);
+    await deleteDoc(doc(db, 'users', u.uid)).catch(() => {});
+    await deleteUser(u);
+  },
+  // Links from Firebase's emails, finished on the app's own screen
+  // (AuthActionPage.jsx) when the console's action URL points at the demo.
+  async checkResetCode(code) { return verifyPasswordResetCode(fbAuth, code); },
+  async finishReset(code, newPassword, email) {
+    await confirmPasswordReset(fbAuth, code, newPassword);
+    if (email) await signInWithEmailAndPassword(fbAuth, email, newPassword);
+  },
+  async applyEmailCode(code) {
+    await applyActionCode(fbAuth, code);
+    if (fbAuth.currentUser) await fbAuth.currentUser.reload().catch(() => {});
   },
   async listAdmins() {
     const snap = await getDoc(doc(db, ...ADMINS_DOC));
