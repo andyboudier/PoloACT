@@ -5,6 +5,7 @@ import {
 } from './stageMode';
 import { DEFAULT_COMMITTEE, teamHandicap } from './pdfShared';
 import { headStartFor, headStartGoals, matchChukkas, isArenaGround, normaliseHandicapRules } from './handicap';
+import ArenaRollPicker from './ArenaRollPicker';
 import { startLiveScore, updateLiveScore, endLiveScore } from './liveScoreActivity';
 import {
   trophyKeyFor, loadTrophyIndex, loadTrophyImage, saveTrophyImage,
@@ -16,12 +17,19 @@ import SignInTest from './SignInTest';
 import { matchPlayer, duplicatesOf, mergePlayers, mergeConflicts, providerUnion, providerSentence, normEmail, MATCH_LABEL } from './accountLink';
 import EntryContact from './EntryContact';
 import NoticeBanner from './NoticeBanner';
-import { parseNotice } from './notices';
-import LessonsBoard from './LessonsBoard';
+import HomeDashboard from './HomeDashboard';
+import AuthActionPage from './AuthActionPage';
+import { emailAction as readEmailAction, clearEmailAction } from './emailAction';
+import { LUX_CSS } from './luxTheme';
+import { bookingEmail, manageRequest, clearManageRequest } from './bookingEmail';
+import { pushSupported, pushState, enablePush, disablePush, forgetPushFor } from './push';
 import TermsSheet, { TermsLine } from './TermsSheet';
 import RateCardEditor from './RateCardEditor';
 import { TERMS_VERSION } from './terms';
-import { normaliseSlots, removeBooking as removeLessonBooking, addBooking as addLessonBooking, addClubSessionBooking, fmtHM } from './lessons';
+import { hadSignIn, noteSignIn, isMine, mySlots, isEntered, upcomingFixtures, membershipShort, photoOf } from './home';
+import { parseNotice } from './notices';
+import LessonsBoard from './LessonsBoard';
+import { normaliseSlots, removeBooking as removeLessonBooking, addBooking as addLessonBooking, addClubSessionBooking, addWaiting as addLessonWaiting, removeWaiting as removeLessonWaiting, promoteWaiting as promoteLessonWaiting, waitingEntriesFor as lessonWaitingFor, clubSessionSpots, slotOptions as lessonSlotOptions, fmtHM, isoOf, mondayOf, slotsInWeek, shortGroups as lessonShortGroups, runAsSmallerGroup, groupToIndividual, bookingsFor as lessonBookingsFor, dateLabel as lessonDateLabel, parseHM as parseHMLesson } from './lessons';
 import { parseGroundPin, shortLink, directionsUrl, placeUrl, pinKey, pinFrom, pinOr, builtInPins, formatPin, currentPin } from './groundPins';
 
 // The PDF generator is only reachable behind an explicit print action, so it is
@@ -188,18 +196,32 @@ const PONY_HIRE_2026 = { club: 100, '-6 to -2': 115, '-2 to 0': 120, '0 to 2': 1
 
 // Coaching/lesson rates from the Arena Price List, Winter 26/27 (group rates
 // are per person, minimum 3). Subsidy pots apply to LESSONS (not chukkas).
-// Military and veteran players pay the military rate.
+// One price a line; a player with Military ticked gets the card's flat
+// military discount off every lesson (MILITARY_LESSON_DISCOUNT) and off an
+// instructional chukka session (MILITARY_INSTRUCTIONAL_DISCOUNT), rather
+// than a second column of prices. These prices include a club pony; `own` is
+// the price on the rider's own pony (Arena Price List, own-pony rates:
+// individual £45 / £65, group £40 / £55 for one / two hours, Instructional
+// Chukkas £45, Instructional Tournament £70; the military price is each less
+// the flat £5). A line without `own` is one price either way.
+const MILITARY_LESSON_DISCOUNT = 5;
+const MILITARY_INSTRUCTIONAL_DISCOUNT = 5;
 const LESSON_TYPES_2026 = [
-  { id: 'course-1d',       label: 'Course — 1 Day',                 civ: 315, mil: 300 },
-  { id: 'course-2d',       label: 'Course — 2 Days',                civ: 600, mil: 540 },
-  { id: 'ind-1hr',         label: 'Individual Lesson — 1 Hour',     civ: 115, mil: 105 },
-  { id: 'ind-2hr',         label: 'Individual Lesson — 2 Hours',    civ: 200, mil: 190 },
-  { id: 'rt-1hr',          label: 'Rules & Tactics — 1 Hour',       civ: 80,  mil: 75 },
-  { id: 'rt-1hr-grp',      label: 'Rules & Tactics — 1 Hour Group (pp)', civ: 75, mil: 65 },
-  { id: 'grp-1hr',         label: 'Group — 1 Hour (pp)',            civ: 105, mil: 95 },
-  { id: 'grp-2hr',         label: 'Group — 2 Hours (pp)',           civ: 190, mil: 170 },
-  { id: 'inst-chukka',     label: 'Instructional Chukkas',          civ: 110, mil: 105 },
-  { id: 'inst-tournament', label: 'Instructional Tournament',       civ: 170, mil: 160 },
+  { id: 'course-1d',       label: 'Course — 1 Day',                 civ: 315 },
+  { id: 'course-2d',       label: 'Course — 2 Days',                civ: 600 },
+  { id: 'ind-1hr',         label: 'Individual Lesson — 1 Hour',     civ: 115, own: { civ: 45 } },
+  { id: 'ind-2hr',         label: 'Individual Lesson — 2 Hours',    civ: 200, own: { civ: 65 } },
+  { id: 'rt-1hr',          label: 'Rules & Tactics — 1 Hour',       civ: 80 },
+  { id: 'rt-1hr-grp',      label: 'Rules & Tactics — 1 Hour Group (pp)', civ: 75 },
+  { id: 'grp-1hr',         label: 'Group — 1 Hour (pp)',            civ: 105, own: { civ: 40 } },
+  { id: 'grp-2hr',         label: 'Group — 2 Hours (pp)',           civ: 190, own: { civ: 55 } },
+  { id: 'inst-chukka',     label: 'Instructional Chukkas',          civ: 110, own: { civ: 45 } },
+  // Ladies Only's club pony is one flat price for the session (the same £110
+  // as Instructional), not pony hire per chukka. Chukka fees are on top for
+  // a non-member, as on any chukka day. It sits on the rate card here so the
+  // admin can change it with the rest.
+  { id: 'ladies-pony',     label: 'Ladies Only — club pony, per session', civ: 110 },
+  { id: 'inst-tournament', label: 'Instructional Tournament',       civ: 170, own: { civ: 70 } },
 ];
 // Which of this club's coaching rates a booked lesson slot is charged at.
 // Club-specific on purpose: the cards differ in both ids and shape, so a
@@ -251,23 +273,33 @@ const MEMBERSHIP_TYPES_2026 = [
   { id: 'mil-full-nonpony', label: 'Mil · Full Playing, Non-Pony Owner', chukkasIncluded: true,  mil: true },
   { id: 'mil-day',          label: 'Mil · Day Member (incl chukkas)',    chukkasIncluded: true,  mil: true },
   { id: 'mil-unit',         label: 'Mil · Unit Membership',              chukkasIncluded: true,  mil: true },
+  { id: 'rnpa',             label: 'RNPA (incl chukkas)',                chukkasIncluded: true,  mil: true },
 ];
 const membershipById = (id) => MEMBERSHIP_TYPES_2026.find(m => m.id === id) || MEMBERSHIP_TYPES_2026[0];
 
 // ── The rate card in force ──────────────────────────────────────────────────
-// The printed card above is the default. A captain can change any figure from
-// More → Rate card (RateCardEditor.jsx); the changes are one shared document,
-// `rate-card`, laid over the defaults by id, so a line the document does not
-// mention keeps its printed price and a new printed line appears by itself.
-// Everything that prices reads RATES — never the printed constants — so a
-// saved change reaches every booking screen at once.
+// The printed card above is the default. An admin can change any figure from
+// Admin area → Rate card (RateCardEditor.jsx); the changes are one shared
+// document, `rate-card`, laid over the defaults by id, so a line the document
+// does not mention keeps its printed price and a new printed line appears by
+// itself. Everything that prices reads RATES — never the printed constants —
+// so a saved change reaches every booking screen at once.
 const RATE_CARD_DEFAULTS = {
   lessons: LESSON_TYPES_2026,
   chukkaFee: { civ: 15, mil: 10 },
   ponyHire: PONY_HIRE_2026,
   milPonyDiscount: MILITARY_DISCOUNT_PER_CHUKKA,
+  milLessonDiscount: MILITARY_LESSON_DISCOUNT,
+  milInstructionalDiscount: MILITARY_INSTRUCTIONAL_DISCOUNT,
   entry: TOURNAMENT_ENTRY_2026,
 };
+// The rate card's military discounts, one place: pony hire per chukka,
+// lessons, instructional chukka sessions.
+const MIL_DISCOUNTS = [
+  ['milPonyDiscount', 'Military discount · pony hire, per chukka'],
+  ['milLessonDiscount', 'Military discount · lessons, per lesson'],
+  ['milInstructionalDiscount', 'Military discount · instructional chukkas, per session'],
+];
 const PONY_HIRE_LABELS = { club: 'Club chukka', '-6 to -2': '−6 to −2 match', '-2 to 0': '−2 to 0 match', '0 to 2': '0 to 2 match', '2 to 4': '2 to 4 match' };
 const rateMoney = (v, fallback) => {
   const n = Number(v);
@@ -280,10 +312,10 @@ const mergeRateCard = (doc) => {
   const lessons = RATE_CARD_DEFAULTS.lessons.map((d) => {
     const o = L.get(d.id);
     if (!o) return d;
-    const out = { id: d.id, label: String(o.label || d.label).trim() || d.label, civ: rateMoney(o.civ, d.civ), mil: rateMoney(o.mil, d.mil) };
+    const out = { id: d.id, label: String(o.label || d.label).trim() || d.label, civ: rateMoney(o.civ, d.civ) };
     // `own: null` in the document takes the own-pony price away.
     const own = o.own === null ? null : (o.own || d.own);
-    if (own) out.own = { civ: rateMoney(own.civ, d.own ? d.own.civ : 0), mil: rateMoney(own.mil, d.own ? d.own.mil : 0) };
+    if (own) out.own = { civ: rateMoney(own.civ, d.own ? d.own.civ : 0) };
     return out;
   });
   const cf = doc.chukkaFee || {};
@@ -297,6 +329,8 @@ const mergeRateCard = (doc) => {
     chukkaFee: { civ: rateMoney(cf.civ, RATE_CARD_DEFAULTS.chukkaFee.civ), mil: rateMoney(cf.mil, RATE_CARD_DEFAULTS.chukkaFee.mil) },
     ponyHire: Object.fromEntries(Object.entries(RATE_CARD_DEFAULTS.ponyHire).map(([k, v]) => [k, rateMoney(ph[k], v)])),
     milPonyDiscount: rateMoney(doc.milPonyDiscount, RATE_CARD_DEFAULTS.milPonyDiscount),
+    milLessonDiscount: rateMoney(doc.milLessonDiscount, RATE_CARD_DEFAULTS.milLessonDiscount),
+    milInstructionalDiscount: rateMoney(doc.milInstructionalDiscount, RATE_CARD_DEFAULTS.milInstructionalDiscount),
     entry,
   };
 };
@@ -343,7 +377,7 @@ const DAY_CONFIG = {
   wed: { key: 'wed', label: 'Wed',  fullLabel: 'Wednesday',  short: 'Wed', dow: 3, eveningPrev: 'Tuesday',   defaultStartMin: CHUKKA_START_MIN_WED, tabLabel: 'Wed Chukkas', blurb: 'Open to all handicaps',
         cutoffDaysBefore: 1, cutoffAt: '12:00' },
   thu: { key: 'thu', label: 'Thu',  fullLabel: 'Thursday',   short: 'Thu', dow: 4, eveningPrev: 'Wednesday', defaultStartMin: CHUKKA_START_MIN_THU, tabLabel: 'Thu Ladies', note: 'Ladies Only', blurb: 'Ladies only', notifyNote: 'ladies-only instructional',
-        capArena: 6, capOther: 8 },
+        capArena: 6, capOther: 8, ponySessionRate: 'ladies-pony' },
   fri: { key: 'fri', label: 'Fri',  fullLabel: 'Friday',     short: 'Fri', dow: 5, eveningPrev: 'Thursday',  defaultStartMin: CHUKKA_START_MIN_FRI, tabLabel: 'Fri Instructional', note: 'Instructional Chukkas · Beginners Only', blurb: 'Instructional chukkas · beginners only',
         instructional: true, maxHandicap: 0, maxChukkas: 2, fixedChukkas: 2, sessionMins: 60,
         capArena: 6, capOther: 8 },
@@ -351,6 +385,10 @@ const DAY_CONFIG = {
   sun: { key: 'sun', label: 'Sun',  fullLabel: 'Sunday',     short: 'Sun', dow: 0, eveningPrev: 'Saturday',  defaultStartMin: CHUKKA_START_MIN_SUN, tabLabel: 'Sun Chukkas', blurb: 'Open to all handicaps' },
 };
 const DAY_KEYS = ['wed', 'thu', 'fri', 'sat', 'sun'];
+// The days the Chukkas tab shows. Thursday and Friday ARE Ladies Only and
+// Instructional Chukkas, which are booked from Lessons; their day keys stay
+// in DAY_KEYS because the sessions are priced and stored by that day.
+const CHUKKA_TAB_DAYS = ['wed', 'sat', 'sun'];
 
 // The club's own fixed sessions, bookable from the Lessons tab. Unlike a
 // coaching window these are sold whole: one hour, two chukkas, eight places,
@@ -396,7 +434,7 @@ const defaultActiveDay = () => {
   const mins = now.getHours() * 60 + now.getMinutes();
   let best = 'wed';
   let bestAhead = Infinity;
-  DAY_KEYS.forEach((k) => {
+  CHUKKA_TAB_DAYS.forEach((k) => {
     const cfg = DAY_CONFIG[k];
     let ahead = (cfg.dow - dow + 7) % 7;
     // On the day itself it stays "today" only until that session starts.
@@ -444,9 +482,13 @@ const fmtPence = (p) => `£${(p / 100).toFixed(2)}`;
 const VIEW_STATE_KEY = 'tppc-view';
 const VIEW_STATE_MAX_AGE_MS = 12 * 60 * 60 * 1000; // 12 hours
 // Tabs only a captain may sit on: a restore or a locked PIN bounces off these
-// back to Chukkas. 'lessons' belongs here too — without it, locking the PIN
-// while in the lessons diary left you there.
-const CAPTAIN_ONLY_TABS = ['shop', 'players', 'teams', 'lessons', 'rates'];
+// back to Home.
+const CAPTAIN_ONLY_TABS = ['shop', 'players', 'teams', 'rates'];
+// Tabs that appear once a member has signed in (or the captain PIN is on):
+// signed out, the bar is Home, Fixtures, Live and More, and Home is the
+// sign-in screen. Lessons is the diary for a captain and a booking page for
+// a member.
+const MEMBER_TABS = ['chukkas', 'lessons'];
 // More itself is not captain-only — a member opens it to find the PIN — but it
 // stays lit while you are inside any captain area.
 const CAPTAIN_TABS = ['more', ...CAPTAIN_ONLY_TABS];
@@ -660,13 +702,44 @@ const ordinalUpper = (n) => {
   return n + (s[(v - 20) % 10] || s[v] || s[0]);
 };
 
-// Time for chukka index (0-based), given the day's throw-in start time (in minutes since midnight)
-const chukkaTime = (idx, startMin) => {
-  const total = startMin + idx * CHUKKA_INTERVAL_MIN;
-  const h = Math.floor(total / 60);
-  const m = total % 60;
-  return `${h}:${m.toString().padStart(2, '0')}`;
+// ── Arena roll ───────────────────────────────────────────────────────────
+// On the arena the surface is rolled (harrowed) part-way through the day: a
+// break, usually after the second chukka and usually fifteen minutes, that
+// pushes every later chukka back. A roll is { after: [chukka numbers, 1-based],
+// mins }. It applies only when the day's ground is the Arena; the captain can
+// move it, add more, change the length or take it away (after: []).
+const ARENA_ROLL_DEFAULT = { after: [2], mins: 15 };
+const normaliseRoll = (r) => {
+  if (!r || typeof r !== 'object') return null;
+  const after = [...new Set((Array.isArray(r.after) ? r.after : []).map(Number)
+    .filter(n => Number.isInteger(n) && n >= 1 && n <= 12))].sort((a, b) => a - b);
+  const mins = Math.max(5, Math.min(60, Math.round(Number(r.mins) || ARENA_ROLL_DEFAULT.mins)));
+  return { after, mins };
 };
+// Minutes of rolling before chukka `idx` (0-based) starts: one roll for every
+// roll that falls after a chukka already played.
+const rollMinsBefore = (idx, roll) =>
+  roll && roll.after ? roll.after.filter(a => a <= idx).length * roll.mins : 0;
+// When chukka `idx` (0-based) starts, in minutes since midnight.
+const chukkaStartMin = (idx, startMin, roll) =>
+  startMin + idx * CHUKKA_INTERVAL_MIN + rollMinsBefore(idx, roll);
+// The rolls that fall between two chukkas of a draw of `numChukkas`, each with
+// its start time — what the draw shows between the chukka cards.
+const rollsInDraw = (roll, numChukkas, startMin) =>
+  (roll && roll.after ? roll.after : [])
+    .filter(a => a < numChukkas)
+    .map(a => {
+      const from = chukkaStartMin(a - 1, startMin, roll) + CHUKKA_INTERVAL_MIN;
+      return { after: a, mins: roll.mins, from: fmtTime(from), to: fmtTime(from + roll.mins) };
+    });
+
+// Time for chukka index (0-based), given the day's throw-in start time (in
+// minutes since midnight) and the arena roll, if there is one.
+const chukkaTime = (idx, startMin, roll = null) => fmtTime(chukkaStartMin(idx, startMin, roll));
+// The start times a rider may pick for "available from / to": the start of
+// each of the first eight chukkas, rolls included.
+const availTimes = (startMin, roll, idxs = [0, 1, 2, 3, 4, 5, 6, 7]) =>
+  idxs.map(i => fmtTime(chukkaStartMin(i, startMin, roll)));
 
 // Even out the two teams in each chukka by total player handicap. Because every
 // player is kept on one shirt colour all evening (and the first four are seeded
@@ -712,8 +785,16 @@ function rebalanceChukkaTeams(chukkas) {
 }
 
 // Build a full evening schedule from the roster
-function buildSchedule(players, startMin, maxPerTeam = 4) {
+function buildSchedule(players, startMin, maxPerTeam = 4, roll = null, opts = {}) {
 if (players.length === 0) return null;
+// opts.shuffle: a redraw. Who plays which chukka is worked out exactly as
+// before (that is the fair share-out, and it should not change because the
+// captain pressed a button); what changes is how the sides are seeded — which
+// four riders anchor the two shirts, and the order riders of equal handicap
+// are seated in — so a redraw gives different teams, balanced the same way.
+const rnd = opts.shuffle ? (opts.random || Math.random) : null;
+const tieRank = new Map(players.map((p, i) => [p.id, rnd ? rnd() : i]));
+roll = roll && roll.after && roll.after.length ? roll : null;
 
 // Per-chukka slot cap = teams of at most `maxPerTeam` a side (4 on grass, 3 in
 // the arena). Shadows the module default within this function so all the sizing
@@ -781,12 +862,14 @@ const windowOf = (player) => {
   let from = 0;
   if (player.availableFrom) {
     const t = parseTime(player.availableFrom);
-    if (t !== null) from = Math.max(0, Math.ceil((t - startMin) / CHUKKA_INTERVAL_MIN));
+    // The first chukka that starts at or after they arrive (rolls included).
+    if (t !== null) { from = 0; while (from < 24 && chukkaStartMin(from, startMin, roll) < t) from++; }
   }
   let to = numChukkas - 1;
   if (player.availableTo) {
     const t = parseTime(player.availableTo);
-    if (t !== null) to = Math.min(numChukkas - 1, Math.floor((t - startMin) / CHUKKA_INTERVAL_MIN));
+    // The last chukka that starts by the time they leave.
+    if (t !== null) { let last = -1; while (last + 1 < numChukkas && chukkaStartMin(last + 1, startMin, roll) <= t) last++; to = last; }
   }
   return { from, to, count: Math.max(0, to - from + 1) };
 };
@@ -1090,8 +1173,9 @@ const playerColor = new Map(); // id -> 'A' | 'B'
 // = 'B'.) They're seated before anyone else in each chukka so they keep these
 // colours; everyone else is coloured by the balancing algorithm below.
 const fixedColorIds = new Set();
-players.slice(0, 4).forEach((p, i) => {
-  playerColor.set(p.id, i % 2 === 0 ? 'B' : 'A'); // even index → White(B), odd → Blue(A)
+const flip = rnd && rnd() < 0.5;
+(rnd ? [...players].sort((a, b) => tieRank.get(a.id) - tieRank.get(b.id)) : players).slice(0, 4).forEach((p, i) => {
+  playerColor.set(p.id, (i % 2 === 0) !== flip ? 'B' : 'A'); // even index → White(B), odd → Blue(A)
   fixedColorIds.add(p.id);
 });
 
@@ -1099,7 +1183,7 @@ const chukkas = chukkaPlayers.map((inChukka, c) => {
   const n = inChukka.length;
   const capA = Math.ceil(n / 2);
   const capB = n - capA;
-  const sorted = [...inChukka].sort((a, b) => b.handicap - a.handicap);
+  const sorted = [...inChukka].sort((a, b) => (b.handicap - a.handicap) || (tieRank.get(a.id) - tieRank.get(b.id)));
 
   const teamA = [], teamB = [];
   let sumA = 0, sumB = 0;
@@ -1129,7 +1213,7 @@ const chukkas = chukkaPlayers.map((inChukka, c) => {
   return {
     idx: c,
     number: c + 1,
-    time: chukkaTime(c, startMin),
+    time: chukkaTime(c, startMin, roll),
     isEarly: c < numChukkas / 2,
     teamA, teamB, sumA, sumB,
     playerCount: n,
@@ -1139,7 +1223,8 @@ const chukkas = chukkaPlayers.map((inChukka, c) => {
 // Even out the teams in any lopsided chukka (see rebalanceChukkaTeams).
 rebalanceChukkaTeams(chukkas);
 
-return { chukkas, numChukkas, totalSlots: totalRequested, unplaced: [], capped, reduced };
+return { chukkas, numChukkas, totalSlots: totalRequested, unplaced: [], capped, reduced,
+  ...(roll ? { roll: { after: roll.after, mins: roll.mins } } : {}) };
 }
 
 // Setting where a ground is: stand on it and tap, or paste the link from
@@ -1249,20 +1334,21 @@ export default function PoloChukkas() {
   // Read once on mount (null if absent or older than the max age).
   const [restoredView] = useState(readViewState);
 
-  // Top-level tabs: 'chukkas' | 'fixtures' | 'live' | 'shop' | 'players' | 'teams'.
+  // Top-level tabs: 'home' | 'chukkas' | 'fixtures' | 'live' | 'more' and the
+  // captain areas behind More. The app opens on Home, the member's dashboard.
   // The chukka days now live on their own menu inside the 'chukkas' tab.
   const [activeTab, setActiveTab] = useState(() => {
     const tab = restoredView && restoredView.activeTab;
-    if (!tab) return 'chukkas';
+    if (!tab) return 'home';
     // Don't restore a captain-only tab unless the captain flag is present.
     let isCaptain = false;
     try { isCaptain = sessionStorage.getItem('tppc-captain') === '1'; } catch (e) {}
-    if (CAPTAIN_ONLY_TABS.includes(tab) && !isCaptain) return 'chukkas';
+    if (CAPTAIN_ONLY_TABS.includes(tab) && !isCaptain) return 'home';
     return tab;
   });
   // Which chukka day is being viewed/booked within the Chukkas tab.
   const [activeDay, setActiveDay] = useState(() =>
-    (restoredView && DAY_KEYS.includes(restoredView.activeDay)) ? restoredView.activeDay : defaultActiveDay());
+    (restoredView && CHUKKA_TAB_DAYS.includes(restoredView.activeDay)) ? restoredView.activeDay : defaultActiveDay());
   // Shop: selected variant per product (e.g. mallet length). Pre-Stripe placeholder.
   const [shopOptions, setShopOptions] = useState({});
   // Tournament committee printed on the programme rules page. Captain-editable
@@ -1278,6 +1364,9 @@ export default function PoloChukkas() {
   // Which ground each day's chukkas are played on — captain-selectable from
   // GROUND_OPTIONS, persisted per day, shown on the chukka table and exports.
   const [grounds, setGrounds] = useState(() => Object.fromEntries(DAY_KEYS.map(k => [k, ''])));
+  // The captain's arena roll for each day (see ARENA_ROLL_DEFAULT), or null
+  // for the usual one. Read only while the day's ground is the Arena.
+  const [arenaRolls, setArenaRolls] = useState(() => Object.fromEntries(DAY_KEYS.map(k => [k, null])));
   // Where each ground is, keyed by its name, so a pin set once serves every
   // day and every fixture that names it. Captain-set; see groundPins.js.
   const [groundPins, setGroundPins] = useState({});
@@ -1285,10 +1374,9 @@ export default function PoloChukkas() {
   // The club notice under the tab bar — one message, normal or important.
   // See notices.js.
   const [notice, setNotice] = useState(null);
-  // Coaching windows and their bookings — see lessons.js. Captain-only for
-  // now; the tab is gated below.
+  // Lessons and club sessions with their bookings — see lessons.js.
   const [lessonSlots, setLessonSlots] = useState([]);
-  // The captains' changes to the printed rate card (see mergeRateCard). RATES
+  // The admins' changes to the printed rate card (see mergeRateCard). RATES
   // is set from it on every render, before anything prices.
   const [rateCardDoc, setRateCardDoc] = useState(null);
   RATES = useMemo(() => mergeRateCard(rateCardDoc), [rateCardDoc]);
@@ -1396,14 +1484,25 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   const throwInMin = throwInMins[activeDay];
   const ground = grounds[activeDay];
 
-  // Handicap gate (Friday instructional = beginners only). Returns a reason
-  // string when the handicap is too high for the day, otherwise ''.
+  // Handicap gate (instructional = beginners only, handicap 0 and below).
+  // Returns a reason string when the handicap is too high for the day,
+  // otherwise ''.
   const handicapBlockReason = (h, dayKey = activeDay) => {
     const cfg = DAY_CONFIG[dayKey];
     if (cfg.maxHandicap == null || h === '' || h == null) return '';
     const n = typeof h === 'number' ? h : parseInt(h, 10);
     if (isNaN(n) || n <= cfg.maxHandicap) return '';
     return `${cfg.fullLabel} sessions are for beginners only — handicap ${fmtH(cfg.maxHandicap)} and below. Please book onto Wednesday, Saturday or Sunday chukkas instead.`;
+  };
+  // Why this player may not book an instructional session, or ''. Two gates:
+  // the handicap (1 and over is not a beginner), and the captain's own tick
+  // on the player record for anyone who should not be in one whatever their
+  // handicap says.
+  const instructionalBlockReason = (player, dayKey) => {
+    const cfg = DAY_CONFIG[dayKey] || {};
+    if (!cfg.instructional || !player) return '';
+    if (player.noInstructional) return `${player.name || 'This player'} is not able to book instructional chukkas — the captain has marked the record. Please book onto Wednesday, Saturday or Sunday chukkas instead.`;
+    return handicapBlockReason(player.handicap, dayKey);
   };
   // Max chukkas bookable on a day (Friday: 2, in a one-hour session)
   const maxChukkasFor = (dayKey = activeDay) => DAY_CONFIG[dayKey].maxChukkas || 8;
@@ -1460,6 +1559,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   // Fixtures state
   const [interest, setInterest] = useState({}); // { [fixtureId]: [{ id, name, handicap, mobile?, email? }] }
   const [expandedId, setExpandedId] = useState(null);
+  // Admins' "Previous seasons" fold on the Fixtures tab; members never see
+  // a finished season (see fixtureMonths).
+  const [showFixtureArchive, setShowFixtureArchive] = useState(false);
   const [fName, setFName] = useState('');
   const [fHandicap, setFHandicap] = useState('');
   const [fMobile, setFMobile] = useState('');
@@ -1580,7 +1682,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
 
   // Manual schedule editing
   const [activePlayer, setActivePlayer] = useState(null); // { chukkaIdx, playerId } | null
+  const [cellPick, setCellPick] = useState(null); // draw table cell being set: { idx, playerId } | null
   const [addingTo, setAddingTo] = useState(null);          // chukkaIdx where "+ Add" picker is open
+  const [manualCount, setManualCount] = useState('');       // chukkas for a draw built by hand
   const [editingAvailId, setEditingAvailId] = useState(null); // player id whose avail window is being edited
   const [scheduleView, setScheduleView] = useState('cards'); // 'cards' | 'table'
   const [confirmModal, setConfirmModal] = useState(null);   // { title, message, confirmLabel, onConfirm } | null
@@ -1596,7 +1700,15 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   // "Captain mode" throughout the app means the management side: rosters,
   // the draw, players, tournaments, shop, payments. It keeps its old name
   // because it gates a great deal of the interface.
-  const captainMode = auth.enabled ? isAdmin : pinUnlocked;
+  //
+  // A build with sign-in switched on never lets the PIN stand in for an
+  // admin — not even for the moment before the sign-in code has loaded,
+  // when `auth.enabled` still reads false. Without this, a member who had
+  // opened live scoring with the PIN got the admin side (every player in
+  // "Who is it for") until their sign-in caught up. The clubs' builds leave
+  // VITE_SIGN_IN_LIVE unset, so for them the PIN still opens everything.
+  const signInBuild = auth.enabled || import.meta.env.VITE_SIGN_IN_LIVE === '1';
+  const captainMode = signInBuild ? isAdmin : pinUnlocked;
   // Entering scores on the live tab: the PIN, or an admin.
   const canScore = pinUnlocked || isAdmin;
   const [authSheetOpen, setAuthSheetOpen] = useState(false);
@@ -1649,9 +1761,12 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   const detailsFor = (who) => {
     const rec = who === 'me' ? null : teammates.find(t => t.id === who);
     const src = rec || myPlayer || auth.profile || {};
+    // The handicap for the day's ground: the arena one on an arena day.
+    const arenaA = isArenaGround(grounds[activeDay]) && (rec || myPlayer) ? (rec || myPlayer).arenaHandicap : null;
+    const h = arenaA !== null && arenaA !== undefined && arenaA !== '' && Number.isFinite(Number(arenaA)) ? arenaA : src.handicap;
     return {
       name: src.name || '',
-      handicap: src.handicap == null || src.handicap === '' ? '' : String(src.handicap),
+      handicap: h == null || h === '' ? '' : String(h),
       mobile: src.mobile || '',
     };
   };
@@ -1668,6 +1783,21 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   const sameName = (a, b) => {
     const n = (s) => (s || '').trim().replace(/\s+/g, ' ').toLowerCase();
     return !!n(a) && n(a) === n(b);
+  };
+  // The player record a booking belongs to: the id it carries, else the
+  // record with its name — for the email that tells them it has gone.
+  const playerIdFor = (entry) => {
+    if (!entry) return null;
+    if (entry.playerId != null) return entry.playerId;
+    const rec = playerDb.find(x => sameName(x.name, entry.name));
+    return rec ? rec.id : null;
+  };
+  // Whose booking a cancellation was, for its email: the player record when
+  // the entry has one, and the name always. A captain-typed entry has no
+  // record, and the office and the admins still need telling it went.
+  const cancelWho = (entry) => {
+    const pid = playerIdFor(entry);
+    return { ...(pid != null ? { playerId: String(pid) } : {}), name: String((entry && entry.name) || '').trim().slice(0, 80) };
   };
   const entryIsMe = (p) => !!(p && myPlayer && (p.playerId === myPlayer.id || (!p.playerId && sameName(p.name, myPlayer.name))));
   const entryIsTeammate = (p) => !!(p && teammates.some(t => p.playerId === t.id || (!p.playerId && sameName(p.name, t.name))));
@@ -1715,10 +1845,35 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     ? fixtureDetails
     : Object.fromEntries(Object.entries(fixtureDetails).filter(([fid]) =>
         fixtures.some(f => f.id === fid && f.detailsPublished)));
+  // The Live Game tab offers only this season's draws — today the arena
+  // season — so last summer's grass tournaments do not fill its dropdowns.
+  // The season turns with the calendar (fixtureSeason): April brings the
+  // grass season in. A draw whose fixture has been deleted is left out too.
+  const liveSeason = (() => {
+    const now = new Date();
+    return fixtureSeason({ month: ALL_MONTHS[now.getMonth()], year: now.getFullYear() });
+  })();
+  const liveSeasonKey = liveSeason.key;
+  const liveFixtureDetails = Object.fromEntries(Object.entries(visibleFixtureDetails).filter(([fid]) => {
+    const fx = fixtures.find(f => f.id === fid);
+    return fx && fixtureSeason(fx).key === liveSeasonKey;
+  }));
+  // A day label's date, taking the fixture's year when the label has none,
+  // so January in the arena season sorts after December, not before October.
+  const liveDayTime = (label) => {
+    if (/\b20\d{2}\b/.test(String(label || ''))) return dayLabelTime(label);
+    const fid = Object.keys(liveFixtureDetails).find(id => (liveFixtureDetails[id].days || []).some(d => d.dateLabel === label));
+    const fx = fid ? fixtures.find(f => f.id === fid) : null;
+    return fx ? dayLabelTime(`${label} ${fixtureYear(fx)}`) : dayLabelTime(label);
+  };
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
-  const [privacyOpen, setPrivacyOpen] = useState(false);
+  // The privacy notice (privacy.js): the footer, the terms, Your profile, or
+  // a link (?privacy=1). The public copy is /privacy.html.
+  const [privacyOpen, setPrivacyOpen] = useState(() => {
+    try { return new URL(window.location.href).searchParams.get('privacy') === '1'; } catch (e) { return false; }
+  });
   // ── The booking terms (terms.js, TermsSheet.jsx) ───────────────────────
   // Read from the footer, any booking screen, or a link (?terms=1). With
   // sign-in on, a member accepts them once — the version and the moment go
@@ -1731,7 +1886,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   useEffect(() => {
     try {
       const url = new URL(window.location.href);
-      if (url.searchParams.has('terms')) { url.searchParams.delete('terms'); window.history.replaceState(null, '', url.pathname + url.search + url.hash); }
+      if (url.searchParams.has('terms') || url.searchParams.has('privacy')) { url.searchParams.delete('terms'); url.searchParams.delete('privacy'); window.history.replaceState(null, '', url.pathname + url.search + url.hash); }
     } catch (e) { /* nothing to tidy */ }
   }, []);
   const openTerms = () => setTermsOpen(true);
@@ -1775,7 +1930,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     if (liveDate) { liveAutoPickedRef.current = true; return; }
     // Only auto-pick a draw this viewer is allowed to see, or a member would
     // land on an unpublished fixture and get an empty Live Game.
-    const fixtureDetails = visibleFixtureDetails;
+    const fixtureDetails = liveFixtureDetails;
     const now = new Date();
     const dom = now.getDate();
     const monthName = now.toLocaleString('en-GB', { month: 'long' }).toLowerCase();
@@ -1801,7 +1956,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       const day = (fixtureDetails[fids[0]].days || []).find(d => d.dateLabel === todayLabel);
       setLiveDayId(day ? day.id : null);
     }
-  }, [activeTab, fixtureDetails, liveDate]);
+  }, [activeTab, fixtureDetails, fixtures, liveDate]);
 
   const [loaded, setLoaded] = useState(false);
   // Split out from `loaded` so the full-screen crest can come down as soon as
@@ -2085,7 +2240,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     setPinUnlocked(false);
     // Bounce off any captain-only tab back to the chukka booking pages
     if (!(auth.enabled && auth.role === 'admin')) {
-      setActiveTab(prev => (['players', 'teams', 'shop'].includes(prev) ? 'chukkas' : prev));
+      setActiveTab(prev => (['players', 'teams', 'shop'].includes(prev) ? 'home' : prev));
     }
     try { sessionStorage.removeItem('tppc-captain'); } catch (e) {}
   };
@@ -2093,7 +2248,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   // Losing management access — an admin signing out, or the PIN locking —
   // must not leave someone on a management tab.
   useEffect(() => {
-    if (!captainMode) setActiveTab(prev => (CAPTAIN_ONLY_TABS.includes(prev) ? 'chukkas' : prev));
+    if (!captainMode) setActiveTab(prev => (CAPTAIN_ONLY_TABS.includes(prev) ? 'home' : prev));
   }, [captainMode]);
 
   // A signed-in member books as themselves, or a teammate: the form carries
@@ -2105,7 +2260,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     const d = detailsFor(bookingFor);
     setName(d.name); setHandicap(d.handicap); setMobile(d.mobile);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [memberBooking, bookingFor, myPlayer && myPlayer.id, auth.profile && auth.profile.name, auth.user && auth.user.uid]);
+  }, [memberBooking, bookingFor, myPlayer && myPlayer.id, auth.profile && auth.profile.name, auth.user && auth.user.uid, activeDay, isArenaGround(grounds[activeDay])]);
 
   // A first sign-in by somebody the club has no record of: ask once for a
   // name and handicap, since that is what the chukka list needs. Anyone the
@@ -2207,6 +2362,33 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     // guards above already make this a no-op once the record is up to date.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.ready, auth.user && auth.user.uid, (auth.user && auth.user.providers || []).join(','), myPlayer && myPlayer.id, loaded]);
+
+  // Delete my account (Home → Your profile). The provider confirms who it is
+  // and deletes the sign-in and the private profile; before it does, this
+  // unlinks the club's player record — the record is the club's and stays,
+  // but without the account — and drops the account's notifications.
+  const [accountDeleted, setAccountDeleted] = useState(false);
+  const beforeAccountDelete = async (uid) => {
+    const linked = playerDb.filter(p => p.uid === uid);
+    if (linked.length) {
+      await savePlayerDb(playerDb.map(p => {
+        if (p.uid !== uid) return p;
+        const { uid: _u, authProviders: _a, linkedBy: _l, ...rest } = p;
+        return { ...rest, updatedAt: Date.now() };
+      }));
+    }
+    await forgetPushFor(uid).catch(() => {});
+  };
+  const deleteMyAccount = async (opts = {}) => {
+    await window.auth.deleteAccount({ ...opts, before: beforeAccountDelete });
+    if (window.auth.deleted) setAccountDeleted(true);
+  };
+  // Back from confirming with Google or Apple by redirect: finish the delete.
+  useEffect(() => {
+    if (!auth.pendingDelete || !auth.user) return;
+    deleteMyAccount().catch((e) => setError(authErrorText(e) || 'The account was not deleted — please try again.'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auth.pendingDelete, auth.user && auth.user.uid]);
 
   // Hard refresh — clears caches and busts iOS's web-clip HTML cache.
   // Used by the manual refresh button and the prolonged-hidden listener below.
@@ -2323,10 +2505,14 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
           read('roster', dk), read('schedule', dk), read('throwin', dk),
           read('ground', dk), read('booking-closed', dk), read('draw-published', dk),
           read('booking-open', dk), read('cap-off', dk), read('cutoff', dk),
-          read('cap-limit', dk), read('waitlist', dk),
-        ]).then(([r, s, t, g, bc, dp, bo, co, cu, cl, wl]) => ({ dk, r, s, t, g, bc, dp, bo, co, cu, cl, wl }))
+          read('cap-limit', dk), read('waitlist', dk), read('arena-roll', dk),
+        ]).then(([r, s, t, g, bc, dp, bo, co, cu, cl, wl, ar]) => ({ dk, r, s, t, g, bc, dp, bo, co, cu, cl, wl, ar }))
       ));
-      for (const { dk, r, s, t, g, bc, dp, bo, co, cu, cl, wl } of dayReads) {
+      const nextRolls = Object.fromEntries(DAY_KEYS.map(k => [k, null]));
+      for (const { dk, r, s, t, g, bc, dp, bo, co, cu, cl, wl, ar } of dayReads) {
+        try {
+          if (ar?.value) nextRolls[dk] = normaliseRoll(JSON.parse(ar.value));
+        } catch (e) {}
         try {
           if (r?.value) nextRosters[dk] = JSON.parse(r.value);
         } catch (e) {}
@@ -2383,6 +2569,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       setSchedules(nextSchedules);
       setThrowInMins(nextThrowIns);
       setGrounds(nextGrounds);
+      setArenaRolls(nextRolls);
       setManualClosed(nextClosed);
       setManualOpen(nextOpen);
       setCapLifted(nextCapLift);
@@ -2561,11 +2748,11 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   // values that no longer correspond to a valid option in the updated dropdowns.
   // This prevents the selects showing a stale time that isn't in the option list.
   useEffect(() => {
-    const fromOptions = new Set([0, 1, 2, 3, 4, 5, 6, 7].map(i => fmtTime(throwInMin + i * CHUKKA_INTERVAL_MIN)));
-    const toOptions   = new Set([0, 1, 2, 3, 4, 5, 6, 7].map(i => fmtTime(throwInMin + i * CHUKKA_INTERVAL_MIN)));
+    const fromOptions = new Set(availTimes(throwInMin, rollFor()));
+    const toOptions   = new Set(availTimes(throwInMin, rollFor()));
     if (availableFrom && !fromOptions.has(availableFrom)) setAvailableFrom('');
     if (availableTo   && !toOptions.has(availableTo))     setAvailableTo('');
-  }, [throwInMin]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [throwInMin, activeDay, grounds[activeDay], arenaRolls[activeDay]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Chukkas — day-aware save helpers ─────────────────────────────────
   const saveRoster = async (newPlayers, dayKey = activeDay) => {
@@ -2627,6 +2814,118 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     try { await window.storage.delete(storageKey('cutoff', dayKey), true); } catch (e) {}
   };
 
+  // ── Arena or grass ───────────────────────────────────────────────────────
+  // The day's ground decides two things beyond the team size: the arena roll
+  // (ARENA_ROLL_DEFAULT) and which handicap a rider plays off. A player record
+  // may carry an arena handicap beside the ordinary (grass) one; on an Arena
+  // day the draw and the roster use it, and a rider with none set keeps the
+  // handicap they booked with. Nothing is written to the roster entries, so
+  // putting the day back on grass puts the grass handicaps back.
+  const isArenaDay = (dk = activeDay) => isArenaGround(grounds[dk]);
+  const rollOn = (groundVal, cfg) => {
+    if (!isArenaGround(groundVal)) return null;
+    const r = cfg || ARENA_ROLL_DEFAULT;
+    return r.after && r.after.length ? r : null;
+  };
+  const rollFor = (dk = activeDay) => rollOn(grounds[dk], arenaRolls[dk]);
+  const recordForEntry = (entry) => {
+    if (!entry) return null;
+    const byId = entry.playerId && playerDb.find(r => r.id === entry.playerId);
+    if (byId) return byId;
+    const key = (entry.name || '').trim().toLowerCase();
+    return key ? (playerDb.find(r => (r.name || '').trim().toLowerCase() === key) || null) : null;
+  };
+  const arenaHcapOf = (rec) => {
+    const a = rec && rec.arenaHandicap;
+    return a === null || a === undefined || a === '' || !Number.isFinite(Number(a)) ? null : Number(a);
+  };
+  const numOrNull = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+  // A player record's handicap on one ground: the arena one where it has
+  // one, else the grass one.
+  const recordHandicapOn = (rec, arena) => {
+    if (!rec) return null;
+    const g = numOrNull(rec.handicap);
+    if (!arena) return g;
+    const a = arenaHcapOf(rec);
+    return a === null ? g : a;
+  };
+  // The handicap a roster entry plays off on that ground. An entry made on an
+  // arena day keeps the arena handicap it was put down at (`arenaHandicap`),
+  // as a grass entry keeps its `handicap`; older entries fall back to the
+  // player's record.
+  const handicapOn = (entry, arena) => {
+    if (!arena) return entry.handicap;
+    const own = numOrNull(entry.arenaHandicap);
+    if (own !== null) return own;
+    const a = arenaHcapOf(recordForEntry(entry));
+    return a === null ? entry.handicap : a;
+  };
+  // An admin who changes a handicap while putting a player on a list is
+  // correcting the club's record, for that ground only: the arena handicap
+  // on the arena, the grass one anywhere else. Nothing happens for a name
+  // the player database does not know, or for a member booking.
+  const recordHandicapsFrom = (changes, next = playerDb) => {
+    if (!captainMode) return next;
+    let dirty = false;
+    const out = next.map(p => {
+      const c = changes.find(x => x.rec && x.rec.id === p.id);
+      if (!c) return p;
+      const h = numOrNull(c.handicap);
+      if (h === null || recordHandicapOn(p, c.arena) === h) return p;
+      dirty = true;
+      return { ...p, [c.arena ? 'arenaHandicap' : 'handicap']: h, updatedAt: Date.now() };
+    });
+    return dirty ? out : next;
+  };
+  const syncRecordHandicaps = (changes) => {
+    const out = recordHandicapsFrom(changes);
+    if (out !== playerDb) savePlayerDb(out);
+  };
+  // A tournament is on the arena when it falls in the arena season.
+  const fixtureOnArena = (fx) => !!fx && /-a$/.test(fixtureSeason(fx).key);
+  const recordByName = (name) => {
+    const q = String(name || '').trim().toLowerCase();
+    return q ? (playerDb.find(x => (x.name || '').trim().toLowerCase() === q) || null) : null;
+  };
+  // Squad rows → record changes, for a tournament on that fixture's ground.
+  const squadHandicapChanges = (fx, rows) => (rows || [])
+    .map(r => ({ rec: recordByName(r.name), handicap: r.handicap, arena: fixtureOnArena(fx) }))
+    .filter(c => c.rec);
+  const groundHandicap = (entry, dk = activeDay) => handicapOn(entry, isArenaDay(dk));
+  const withGroundHandicaps = (list, dk = activeDay) => {
+    if (!isArenaDay(dk)) return list;
+    return (list || []).map(p => { const h = handicapOn(p, true); return h === p.handicap ? p : { ...p, handicap: h }; });
+  };
+  // Bring a saved draw into line with the day's ground: the times (a roll on
+  // the arena, none on grass) and every rider's handicap, with the team sums
+  // worked out again. Who plays when, and on which side, is left alone.
+  const reground = (sched, dk, groundVal, rollCfg, startMin = throwInMins[dk]) => {
+    if (!sched || !sched.chukkas) return sched;
+    const arena = isArenaGround(groundVal);
+    const roll = rollOn(groundVal, rollCfg);
+    const roster = rosters[dk] || [];
+    const hOf = (p) => handicapOn(roster.find(r => r.id === p.id) || p, arena);
+    const sum = (team) => team.reduce((t, p) => t + (Number(p.handicap) || 0), 0);
+    const chukkas = sched.chukkas.map(ck => {
+      const teamA = ck.teamA.map(p => ({ ...p, handicap: hOf(p) }));
+      const teamB = ck.teamB.map(p => ({ ...p, handicap: hOf(p) }));
+      return { ...ck, time: chukkaTime(ck.idx, startMin, roll), teamA, teamB, sumA: sum(teamA), sumB: sum(teamB) };
+    });
+    const { roll: _old, ...rest } = sched;
+    return { ...rest, chukkas, ...(roll ? { roll: { after: roll.after, mins: roll.mins } } : {}) };
+  };
+  // Move, add, lengthen or take away the day's arena roll.
+  const applyArenaRoll = async (cfg, dayKey = activeDay) => {
+    const next = normaliseRoll(cfg);
+    setArenaRolls(prev => ({ ...prev, [dayKey]: next }));
+    try {
+      if (next) await window.storage.set(storageKey('arena-roll', dayKey), JSON.stringify(next), true);
+      else await window.storage.delete(storageKey('arena-roll', dayKey), true);
+    } catch (e) {}
+    const existing = schedules[dayKey];
+    if (existing && existing.chukkas) saveSchedule(reground(existing, dayKey, grounds[dayKey], next), dayKey);
+  };
+
   const applyThrowIn = async (hhmm, dayKey = activeDay) => {
     const parsed = parseTime(hhmm);
     if (parsed === null) return false;
@@ -2636,7 +2935,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     if (existing && existing.chukkas) {
       saveSchedule({
         ...existing,
-        chukkas: existing.chukkas.map(ck => ({ ...ck, time: chukkaTime(ck.idx, parsed) })),
+        chukkas: existing.chukkas.map(ck => ({ ...ck, time: chukkaTime(ck.idx, parsed, rollFor(dayKey)) })),
       }, dayKey);
     }
     return true;
@@ -2645,6 +2944,11 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   const applyGround = async (val, dayKey = activeDay) => {
     setGrounds(prev => ({ ...prev, [dayKey]: val }));
     try { await window.storage.set(storageKey('ground', dayKey), val, true); } catch (err) {}
+    // Onto or off the arena: the draw's times and handicaps follow the ground.
+    const existing = schedules[dayKey];
+    if (existing && existing.chukkas && isArenaGround(val) !== isArenaGround(grounds[dayKey])) {
+      saveSchedule(reground(existing, dayKey, val, arenaRolls[dayKey]), dayKey);
+    }
   };
 
   // --- Where the grounds are (see groundPins.js) ---
@@ -2682,10 +2986,10 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   };
 
   // --- Lessons (see lessons.js) ---
-  // One shared document of coaching windows. The board owns the diary; the
+  // One shared document of lessons and club sessions. The board owns the diary; the
   // money stays here, where the rates, the military flag and the subsidy
   // pots already live.
-  // More → Rate card. `null` goes back to the printed card.
+  // Admin area → Rate card. `null` goes back to the printed card.
   const saveRateCard = async (doc) => {
     if (!captainMode) return;
     if (!doc) {
@@ -2703,22 +3007,24 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     catch (err) { setError('Lessons saved on this device only — check your connection.'); }
   };
 
-  // What a lesson costs, with and without a pony. Pony hire is charged per
-  // hour, as it is per chukka elsewhere: a lesson needs a fresh pony the same
-  // way a chukka does. Subsidy pots come off the coaching, not the pony.
-  const quoteLesson = (player, type, hours, ponyHire, ponyLevel) => {
+  // What a lesson costs. The rate card's lesson prices include a club pony;
+  // on the rider's own pony it is the line's own-pony rate (less the flat
+  // military £5). `ponyHire` on the booking also tells the yard what to
+  // have ready. Subsidy pots come off the coaching.
+  const quoteLesson = (player, type, hours, ponyHire) => {
     const h = Math.max(1, Number(hours) || 1);
     const rateId = (LESSON_SLOT_RATES[type] || LESSON_SLOT_RATES.individual)[h];
     if (!rateId) return { blocked: `No ${h}-hour ${type} rate.`, money: '—', total: 0, detail: '' };
     const lt = lessonById(rateId);
-    const priced = player ? priceLesson(player, lt.id) : { lessonLabel: lt.label, base: lt.civ, subsidyDeductions: [], total: lt.civ };
-    const level = ponyLevel || 'club';
-    const pony = ponyHire ? (RATES.ponyHire[level] != null ? RATES.ponyHire[level] : RATES.ponyHire.club) * h : 0;
-    const total = Math.max(0, priced.total + pony);
-    const bits = [`${lt.label} £${fmtMoney(priced.base)}`];
-    if (pony) bits.push(`pony hire £${fmtMoney(pony)} (${h} hr)`);
+    const ownPony = !ponyHire && !!lt.own;
+    const guest = ownPony ? lt.own.civ : lt.civ;
+    const priced = player ? priceLesson(player, lt.id, ownPony) : { lessonLabel: lt.label, base: guest, subsidyDeductions: [], total: guest };
+    const total = Math.max(0, priced.total);
+    const bits = [`${lt.label} £${fmtMoney(priced.list != null ? priced.list : priced.base)}`];
+    if (priced.militaryDiscount) bits.push(`military −£${fmtMoney(priced.militaryDiscount)}`);
+    bits.push(ponyHire ? 'club pony included' : 'own pony');
     (priced.subsidyDeductions || []).filter(d => d.amount > 0).forEach(d => bits.push(`${d.name} −£${fmtMoney(d.amount)}`));
-    return { lessonId: lt.id, lessonLabel: lt.label, base: priced.base, pony,
+    return { lessonId: lt.id, lessonLabel: ownPony ? `${lt.label} · own pony` : lt.label, base: priced.base, pony: 0, ownPony,
              subsidyDeductions: priced.subsidyDeductions || [], total,
              money: fmtMoney(total), detail: bits.join(' · ') };
   };
@@ -2735,27 +3041,43 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     const level = ponyHire ? (ponyLevel || 'club') : 'none';
     const bd = priceBooking(player, kind.chukkas, level, kind.dayKey);
     const bits = [];
-    if (bd.instructional) bits.push(`${bd.lessonLabel} £${fmtMoney(bd.total)} — one price, pony included`);
-    else {
+    if (bd.instructional) {
+      bits.push(`${bd.lessonLabel} £${fmtMoney(bd.gross)} — one price, ${bd.ownPony ? 'own pony' : 'pony included'}`);
+      if (bd.militaryDiscount) bits.push(`military −£${fmtMoney(bd.militaryDiscount)}`);
+      (bd.subsidyDeductions || []).filter(d => d.amount > 0).forEach(d => bits.push(`${d.name} −£${fmtMoney(d.amount)}`));
+    } else {
       if (bd.chukkaFee) bits.push(`${kind.chukkas} chukkas £${fmtMoney(bd.chukkaFee * kind.chukkas)}`);
-      if (bd.ponyHire) bits.push(`pony hire £${fmtMoney(bd.ponyHire * kind.chukkas)}`);
+      if (bd.ponyHire) bits.push(`pony hire £${fmtMoney(bd.flatPony ? bd.ponyHire : bd.ponyHire * kind.chukkas)}${bd.flatPony ? ' for the session' : ''}`);
       if (bd.militaryDiscount) bits.push(`military −£${fmtMoney(bd.militaryDiscount)}`);
     }
     return { ...bd, kindId: kind.id, kindLabel: kind.label, chukkas: kind.chukkas,
              money: fmtMoney(bd.total), detail: bits.join(' · ') || 'Nothing to pay.' };
   };
 
-  // Book a place in a club session. The price is shown and the place
-  // accepted; nothing is charged until card payment is live.
+  // Who a member may book a lesson or a session for: themselves or a teammate.
+  const mayBookFor = (player) => captainMode || (!!player && (
+    (myPlayer && player.id === myPlayer.id) || teammates.some(t => t.id === player.id)));
   const bookClubSession = async ({ slot, player, ponyHire }) => {
+    if (!mayBookFor(player)) return { error: 'You can book yourself or someone on your team.' };
     const kind = clubSessionById(slot.kind);
     if (!kind) return { error: 'That session is no longer offered.' };
     const cfg = DAY_CONFIG[kind.dayKey] || {};
-    // The same handicap gate the day tab applies — beginners-only means
-    // beginners-only whichever way somebody reaches the session.
-    if (cfg.maxHandicap != null && Number(player.handicap) > cfg.maxHandicap) {
+    // The same gates the day tab applies — beginners-only means beginners-only
+    // whichever way somebody reaches the session. The captain's own tick on a
+    // player record holds for everyone, admin included: it is the captain's
+    // decision about that player, and untick it to book them. An admin can
+    // still book past the handicap gate, as on the Chukkas form.
+    if (cfg.instructional && player.noInstructional) {
+      return { error: `${player.name || 'This player'} is marked not able to book instructional chukkas. Untick that on their player record to book them in.` };
+    }
+    if (!captainMode) {
+      const blocked = instructionalBlockReason(player, kind.dayKey);
+      if (blocked) return { error: blocked };
+    } else if (cfg.maxHandicap != null && Number(player.handicap) > cfg.maxHandicap) {
       return { error: `${kind.label} is for handicap ${cfg.maxHandicap} and below; ${player.name} is ${player.handicap}.` };
     }
+    // The price is shown and the place accepted; nothing is charged until
+    // card payment is live.
     const bd = quoteClubSession(player, kind.id, ponyHire);
     const res = addClubSessionBooking(slot, {
       playerId: player.id, name: player.name, ponyHire: !!ponyHire,
@@ -2763,6 +3085,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     });
     if (!res.ok) return { error: res.error };
     await saveLessonSlots(lessonSlots.map(s => (s.id === slot.id ? res.slot : s)));
+    if (res.booking) bookingEmail({ event: 'booked', kind: 'lesson', slotId: slot.id, bookingId: res.booking.id });
     return { message: bd.total > 0
       ? `Booked for ${player.name} — £${bd.money}, payable by card once online payment is live.`
       : `Booked for ${player.name}.` };
@@ -2770,21 +3093,126 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
 
   // Book a lesson. The price is shown and the place accepted; nothing is
   // charged until card payment is live.
-  const bookLesson = async ({ slot, session, player, ponyHire }) => {
+  //
+  // A group lesson can take several people at once — a member booking their
+  // team, as they can for chukkas. They go into the slot in ONE write (one by
+  // one, each write would start from the same stale copy and only the last
+  // would stick), and each person booked gets their own confirmation email,
+  // which says who booked them.
+  const bookLesson = async ({ slot, session, player, players, ponyHire }) => {
+    const people = (players && players.length ? players : [player]).filter(Boolean);
+    if (!people.length) return { error: 'Pick who the lesson is for.' };
+    const refused = people.find(p => !mayBookFor(p));
+    if (refused) return { error: `You can book yourself or someone on your team — not ${refused.name}.` };
+    if (people.length > 1 && session.type !== 'group') return { error: 'An individual lesson is for one rider.' };
     const hours = Math.max(1, Number(session.hours) || 1);
-    const bd = quoteLesson(player, session.type, hours, ponyHire);
-    const res = addLessonBooking(slot, {
-      playerId: player.id, name: player.name, start: session.start, hours,
-      type: session.type, ponyHire: !!ponyHire,
-      uid: (auth.user && auth.user.uid) || '', bookedBy: myName || '',
-    }, LESSON_SLOT_RATES);
-    if (!res.ok) return { error: res.error };
-    await saveLessonSlots(lessonSlots.map(s => (s.id === slot.id ? res.slot : s)));
-    return { message: bd.total > 0 ? `Booked for ${player.name} — £${bd.money}, payable by card once online payment is live.` : `Booked for ${player.name}.` };
+    let next = lessonSlots.find(s => s.id === slot.id) || slot;
+    const booked = [];
+    const skipped = [];
+    for (const p of people) {
+      const res = addLessonBooking(next, {
+        playerId: p.id, name: p.name, start: session.start, hours,
+        type: session.type, ponyHire: !!ponyHire,
+        uid: (auth.user && auth.user.uid) || '', bookedBy: myName || '',
+      }, LESSON_SLOT_RATES);
+      if (!res.ok) { skipped.push(`${p.name}: ${res.error}`); continue; }
+      next = res.slot;
+      booked.push({ p, booking: res.booking, bd: quoteLesson(p, session.type, hours, ponyHire) });
+    }
+    if (!booked.length) return { error: skipped.join(' ') || 'That lesson could not be booked.' };
+    await saveLessonSlots(lessonSlots.map(s => (s.id === slot.id ? next : s)));
+    booked.forEach(({ booking }) => bookingEmail({ event: 'booked', kind: 'lesson', slotId: slot.id, bookingId: booking.id }));
+    const pay = 'payable by card once online payment is live';
+    if (booked.length === 1) {
+      const { p, bd } = booked[0];
+      const one = bd.total > 0 ? `Booked for ${p.name} — £${bd.money}, ${pay}.` : `Booked for ${p.name}.`;
+      return { message: skipped.length ? `${one} Not booked: ${skipped.join(' ')}` : one };
+    }
+    const total = booked.reduce((n, x) => n + x.bd.total, 0);
+    const names = booked.map(x => (x.bd.total > 0 ? `${x.p.name} (£${x.bd.money})` : x.p.name)).join(', ');
+    return { message: `Booked ${booked.length} into the lesson: ${names}${total > 0 ? ` — £${fmtMoney(total)} in all, ${pay}` : ''}. Each of them is emailed their own confirmation.${skipped.length ? ` Not booked: ${skipped.join(' ')}` : ''}` };
   };
 
-  const cancelLessonBooking = async (slot, booking) => {
-    await saveLessonSlots(lessonSlots.map(s => (s.id === slot.id ? removeLessonBooking(s, booking.id) : s)));
+  // Several at once (a whole group) go through in ONE write to each store:
+  // doing them one by one would have each write start from the same stale
+  // copy, and only the last would stick.
+  // A place or an hour that comes free goes to the waiting list straight
+  // away, in order: whoever now fits is booked in, emailed, and their phone
+  // told if they have notifications on (promoted: true).
+  const cancelLessonBookings = async (slot, bookings) => {
+    const ids = new Set(bookings.map(b => b.id));
+    const current = lessonSlots.find(s => s.id === slot.id) || slot;
+    const freed = { ...current, bookings: (current.bookings || []).filter(b => !ids.has(b.id)) };
+    const { slot: next, promoted } = promoteLessonWaiting(freed, LESSON_SLOT_RATES);
+    await saveLessonSlots(lessonSlots.map(s => (s.id === slot.id ? next : s)));
+    bookings.forEach(b => bookingEmail({ event: 'cancelled', kind: 'lesson', slotId: slot.id, bookingId: b.id, type: b.type, ...cancelWho(b) }));
+    promoted.forEach(({ booking }) => bookingEmail({ event: 'booked', kind: 'lesson', slotId: slot.id, bookingId: booking.id, promoted: true }));
+    return promoted;
+  };
+
+  // The waiting list for a full session or a fully booked window. Joining is
+  // not a booking and costs nothing; the same gates as booking apply, so
+  // nobody waits for a place they could not take.
+  const joinLessonWaiting = async ({ slot, player, type, hours, ponyHire }) => {
+    if (!player) return { error: 'Pick who it is for.' };
+    if (!mayBookFor(player)) return { error: 'You can add yourself or someone on your team.' };
+    const current = lessonSlots.find(s => s.id === slot.id) || slot;
+    if (current.kind) {
+      const kind = clubSessionById(current.kind);
+      if (kind && DAY_CONFIG[kind.dayKey] && DAY_CONFIG[kind.dayKey].instructional) {
+        if (player.noInstructional) return { error: `${player.name} is marked not able to book instructional chukkas.` };
+        if (!captainMode) { const blocked = instructionalBlockReason(player, kind.dayKey); if (blocked) return { error: blocked }; }
+      }
+    }
+    const res = addLessonWaiting(current, {
+      playerId: player.id, name: player.name, type, hours, ponyHire: !!ponyHire,
+      uid: (auth.user && auth.user.uid) || '', bookedBy: myName || '',
+    });
+    if (!res.ok) return { error: res.error };
+    await saveLessonSlots(lessonSlots.map(s => (s.id === current.id ? res.slot : s)));
+    bookingEmail({ event: 'booked', kind: 'lessonwait', slotId: current.id, bookingId: res.entry.id });
+    const place = (res.slot.waiting || []).length;
+    return { message: `${player.name} is number ${place} on the waiting list. If a place comes up they are booked in and emailed.` };
+  };
+  const leaveLessonWaiting = async (slot, entry) => {
+    const mine = captainMode || (myPlayer && (entry.playerId === myPlayer.id || teammates.some(t => t.id === entry.playerId)))
+      || (!!auth.user && !!entry.uid && entry.uid === auth.user.uid);
+    if (!mine) return { error: 'You can take yourself or your team off the waiting list.' };
+    const current = lessonSlots.find(s => s.id === slot.id) || slot;
+    await saveLessonSlots(lessonSlots.map(s => (s.id === current.id ? removeLessonWaiting(current, entry.id) : s)));
+    bookingEmail({ event: 'cancelled', kind: 'lessonwait', slotId: current.id, bookingId: entry.id, ...cancelWho(entry) });
+    return { message: `${entry.name} is off the waiting list.` };
+  };
+  const cancelLessonBooking = (slot, booking) => cancelLessonBookings(slot, [booking]);
+
+  // The admin settling a group that has not reached its minimum.
+  //   smaller     the minimum comes down to the riders it has — it goes ahead.
+  //   individual  its one rider becomes an individual lesson, at the
+  //               individual rate.
+  //   cancel      everyone off.
+  const resolveShortGroup = async (slot, action) => {
+    const current = lessonSlots.find(s => s.id === slot.id) || slot;
+    const riders = lessonShortGroups(current).flatMap(g => g.riders);
+    if (action === 'smaller') {
+      await saveLessonSlots(lessonSlots.map(s => (s.id === current.id ? runAsSmallerGroup(current) : s)));
+      return { message: `Going ahead as a group of ${riders.length}.` };
+    }
+    if (action === 'cancel') {
+      await cancelLessonBookings(current, riders);
+      return { message: `Group cancelled — ${riders.length} rider${riders.length === 1 ? '' : 's'} taken off.` };
+    }
+    if (action === 'individual') {
+      const res = groupToIndividual(current);
+      if (!res.ok) return { error: res.error };
+      const b = res.booking;
+      let message = `${b.name} now has an individual lesson.`;
+      const player = playerDb.find(p => p.id === b.playerId) || { name: b.name, membership: 'none' };
+      const q = quoteLesson(player, 'individual', Number(b.hours) || 1, !!b.ponyHire);
+      if (q.total > 0) message += ` The price is now £${q.money}.`;
+      await saveLessonSlots(lessonSlots.map(s => (s.id === current.id ? res.slot : s)));
+      return { message };
+    }
+    return { error: 'Unknown action.' };
   };
 
   // Captain's manual "we're full" switch, on top of the automatic 24-hour cutoff.
@@ -2894,13 +3322,26 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   // --- Player database (captain-managed) ---
   const PLAYER_TYPES = ['Member', 'Associate', 'Guest'];
   const blankPlayer = () => ({
-    id: '', name: '', handicap: '', email: '', mobile: '',
-    type: 'Member', membership: 'none', military: false, unit: '', active: true,
+    id: '', name: '', handicap: '', arenaHandicap: '', email: '', mobile: '',
+    type: 'Member', membership: 'none', military: false, unit: '', rank: '', active: true,
     subsidies: [], notes: '',
+    // From the club's membership database: its member number, the category
+    // written there, HPA membership and whether arena is included.
+    memberNo: '', membershipCategory: '', hpa: null, arenaIncluded: null,
     // Free text. Players with the same team may book each other in, once
     // sign-in is on — see myPlayer.
     team: '',
   });
+  // One format for every phone number: a UK number starting 0, no spaces and
+  // no +44, so the same mobile always reads (and matches) the same.
+  const ukPhone = (v) => {
+    let d = String(v || '').replace(/\D/g, '');
+    if (!d) return '';
+    if (d.startsWith('0044')) d = d.slice(4);
+    else if (d.startsWith('44') && d.length >= 12) d = d.slice(2);
+    return d.startsWith('0') ? d : `0${d}`;
+  };
+  const yesNo = (v) => (v === true || v === 'yes' ? true : v === false || v === 'no' ? false : null);
   const teamNames = [...new Set(playerDb.map(p => (p.team || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const newPlayerId = (salt = '') => `p-${Date.now()}-${salt}${Math.random().toString(36).slice(2, 7)}`;
   const savePlayerDb = async (next) => {
@@ -2970,7 +3411,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     setPdbError('');
     // `isAdmin` on the draft is the Admin switch, read from the admins list —
     // it is not a field of the record and is not saved with it.
-    setPlayerEditor({ ...blankPlayer(), ...p, handicap: p.handicap == null ? '' : String(p.handicap), isAdmin: isAdminEmail(p.email), uid: p.uid || '', authProviders: p.authProviders || [], linkedBy: p.linkedBy || '' });
+    setPlayerEditor({ ...blankPlayer(), ...p, handicap: p.handicap == null ? '' : String(p.handicap), arenaHandicap: p.arenaHandicap == null ? '' : String(p.arenaHandicap), isAdmin: isAdminEmail(p.email), uid: p.uid || '', authProviders: p.authProviders || [], linkedBy: p.linkedBy || '' });
   };
   const savePlayer = async () => {
     const draft = playerEditor || {};
@@ -2983,12 +3424,22 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       id: draft.id || newPlayerId(),
       name,
       handicap: draft.handicap === '' || draft.handicap == null ? null : Number(draft.handicap),
+      // The arena handicap, used on an Arena day in place of `handicap` (the
+      // grass one). Not set means the player plays off the same in the arena.
+      arenaHandicap: draft.arenaHandicap === '' || draft.arenaHandicap == null ? null : Number(draft.arenaHandicap),
       email,
-      mobile: (draft.mobile || '').trim(),
+      mobile: ukPhone(draft.mobile),
       type: draft.type || 'Member',
       membership: draft.membership || 'none',
       military: !!draft.military,
+      // The captain's own block on instructional chukkas, whatever the handicap.
+      noInstructional: !!draft.noInstructional,
       unit: draft.military ? (draft.unit || '').trim() : '',
+      rank: draft.military ? (draft.rank || '').trim() : '',
+      memberNo: String(draft.memberNo == null ? '' : draft.memberNo).trim(),
+      membershipCategory: (draft.membershipCategory || '').trim(),
+      hpa: yesNo(draft.hpa),
+      arenaIncluded: yesNo(draft.arenaIncluded),
       active: draft.active !== false,
       subsidies: Array.isArray(draft.subsidies) ? draft.subsidies : [],
       notes: (draft.notes || '').trim(),
@@ -3080,7 +3531,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   const fmtMoney = (n) => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const newSubsidyId = () => `s-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const subsidyDiscount = (s) => Number(s && (s.discountPerLesson != null ? s.discountPerLesson : s.discountPerChukka) || 0) || 0;
-  const blankSubsidy = () => ({ id: '', name: '', balance: '', discountPerLesson: '', lowThreshold: '', active: true });
+  // What the pot takes off an instructional chukka session (per place).
+  const subsidyInstructional = (s) => Number(s && s.discountPerInstructional || 0) || 0;
+  const blankSubsidy = () => ({ id: '', name: '', balance: '', discountPerLesson: '', discountPerInstructional: '', lowThreshold: '', active: true });
   const saveSubsidies = async (next) => {
     setSubsidies(next);
     try { await window.storage.set('subsidies', JSON.stringify(next), true); } catch (e) {}
@@ -3088,26 +3541,28 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   const openNewSubsidy = () => { setSubError(''); setSubsidyEditor(blankSubsidy()); };
   const openEditSubsidy = (s) => {
     setSubError('');
-    setSubsidyEditor({ id: s.id, name: s.name, balance: String(s.balance ?? ''), discountPerLesson: String(subsidyDiscount(s) || ''), lowThreshold: String(s.lowThreshold ?? ''), active: s.active !== false });
+    setSubsidyEditor({ id: s.id, name: s.name, balance: String(s.balance ?? ''), discountPerLesson: String(subsidyDiscount(s) || ''), discountPerInstructional: String(subsidyInstructional(s) || ''), lowThreshold: String(s.lowThreshold ?? ''), active: s.active !== false });
   };
   const saveSubsidy = async () => {
     const d = subsidyEditor || {};
     const name = (d.name || '').trim();
     if (!name) { setSubError('Please name the subsidy.'); return; }
-    const disc = Number(d.discountPerLesson);
-    if (!(disc > 0)) { setSubError('Per-lesson discount must be greater than £0.'); return; }
+    const disc = d.discountPerLesson === '' ? 0 : Number(d.discountPerLesson);
+    const instDisc = d.discountPerInstructional === '' ? 0 : Number(d.discountPerInstructional);
+    if (isNaN(disc) || disc < 0 || isNaN(instDisc) || instDisc < 0) { setSubError('Discounts must be £0 or more.'); return; }
+    if (!(disc > 0) && !(instDisc > 0)) { setSubError('Give a discount per lesson, per instructional chukka session, or both.'); return; }
     const low = d.lowThreshold === '' ? 0 : Number(d.lowThreshold);
     if (isNaN(low) || low < 0) { setSubError('Low-balance threshold must be £0 or more.'); return; }
     const existing = subsidies.find(x => x.id === d.id);
     let record;
     if (existing) {
       // Editing never overwrites a live pot — the balance only moves via top-ups/spending.
-      record = { ...existing, name, discountPerLesson: disc, discountPerChukka: undefined, lowThreshold: low, active: d.active !== false, updatedAt: Date.now() };
+      record = { ...existing, name, discountPerLesson: disc, discountPerInstructional: instDisc, discountPerChukka: undefined, lowThreshold: low, active: d.active !== false, updatedAt: Date.now() };
     } else {
       const opening = d.balance === '' ? 0 : Number(d.balance);
       if (isNaN(opening) || opening < 0) { setSubError('Opening balance must be £0 or more.'); return; }
       record = {
-        id: newSubsidyId(), name, balance: opening, discountPerLesson: disc, lowThreshold: low,
+        id: newSubsidyId(), name, balance: opening, discountPerLesson: disc, discountPerInstructional: instDisc, lowThreshold: low,
         active: d.active !== false,
         topups: opening > 0 ? [{ id: newSubsidyId(), date: Date.now(), amount: opening, note: 'Opening balance' }] : [],
         spent: 0, updatedAt: Date.now(),
@@ -3168,15 +3623,43 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     if (DAY_CONFIG[dayKey] && DAY_CONFIG[dayKey].instructional && n > 0) {
       const lt = lessonById('inst-chukka');
       const mil = !!(player && player.military);
-      const total = mil ? lt.mil : lt.civ;
+      // On the rider's own pony it is the card's own-pony price instead.
+      const own = !wantsPony && lt.own ? lt.own : null;
+      const list = own ? own.civ : lt.civ;
+      const militaryDiscount = mil ? Math.min(list, RATES.milInstructionalDiscount) : 0;
+      // A subsidy pot can take something off a session too, capped at what
+      // the pot has left and what is left to pay.
+      let running = list - militaryDiscount;
+      const subsidyDeductions = [];
+      ((player && player.subsidies) || []).forEach(sid => {
+        const sub = subsidies.find(x => x.id === sid && x.active !== false);
+        const desired = subsidyInstructional(sub);
+        if (!sub || !(desired > 0)) return;
+        const amount = Math.max(0, Math.min(desired, Number(sub.balance) || 0, running));
+        subsidyDeductions.push({ id: sub.id, name: sub.name, amount, desired, capped: amount < desired });
+        running -= amount;
+      });
+      const total = Math.max(0, running);
       return {
         freeToRoster: total <= 0, chukkas: n, ponyLevel: ponyLevel || 'club', wantsPony,
-        instructional: true, lessonLabel: lt.label,
-        ponyHire: 0, chukkaFee: 0, gross: total, militaryDiscount: 0, total,
+        instructional: true, lessonLabel: own ? `${lt.label} · own pony` : lt.label, ownPony: !!own,
+        ponyHire: 0, chukkaFee: 0, gross: list, militaryDiscount, subsidyDeductions, total,
       };
     }
-    const ponyHire = wantsPony ? (RATES.ponyHire[ponyLevel] != null ? RATES.ponyHire[ponyLevel] : RATES.ponyHire.club) : 0;
     const chukkaFee = mem.chukkasIncluded ? 0 : chukkaFeeFor(player);   // pony hire is charged separately, even to members
+    // A day whose club pony is one price for the session (Ladies Only): that
+    // price, with the military discount as on Instructional, plus chukka fees.
+    const flatPony = DAY_CONFIG[dayKey] && DAY_CONFIG[dayKey].ponySessionRate;
+    if (flatPony && n > 0) {
+      const lt = lessonById(flatPony);
+      const pony = wantsPony ? lt.civ : 0;
+      const militaryDiscount = wantsPony && player && player.military ? Math.min(pony, RATES.milInstructionalDiscount) : 0;
+      const gross = pony + chukkaFee * n;
+      const total = Math.max(0, gross - militaryDiscount);
+      return { freeToRoster: total <= 0, chukkas: n, ponyLevel: ponyLevel || 'club', wantsPony, flatPony: true,
+               ponyHire: pony, ponySession: pony, chukkaFee, gross, militaryDiscount, total };
+    }
+    const ponyHire = wantsPony ? (RATES.ponyHire[ponyLevel] != null ? RATES.ponyHire[ponyLevel] : RATES.ponyHire.club) : 0;
     if (n === 0 || (ponyHire === 0 && chukkaFee === 0)) {
       return { freeToRoster: true, chukkas: n, ponyLevel: ponyLevel || 'club', wantsPony, ponyHire: 0, chukkaFee, gross: 0, militaryDiscount: 0, total: 0 };
     }
@@ -3185,11 +3668,18 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     const total = Math.max(0, gross - militaryDiscount);   // subsidies apply to lessons, not chukkas
     return { freeToRoster: total <= 0, chukkas: n, ponyLevel: ponyLevel || 'club', wantsPony, ponyHire, chukkaFee, gross, militaryDiscount, total };
   };
+
   // --- Lessons (coaching) pricing. Subsidy pots apply here. ---
-  const priceLesson = (player, lessonId) => {
+  // `ownPony` prices the line at its own-pony rate where the card has one.
+  // A military player gets the card's flat discount off the line, whichever
+  // pony; the subsidy pots come off after that.
+  const priceLesson = (player, lessonId, ownPony = false) => {
     const lt = lessonById(lessonId);
     const mil = !!(player && player.military);
-    const base = mil ? lt.mil : lt.civ;
+    const own = !!(ownPony && lt.own);
+    const list = own ? lt.own.civ : lt.civ;
+    const militaryDiscount = mil ? Math.min(list, RATES.milLessonDiscount) : 0;
+    const base = list - militaryDiscount;
     let running = base;
     const subsidyDeductions = [];
     ((player && player.subsidies) || []).forEach(sid => {
@@ -3200,7 +3690,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       if (desired > 0) subsidyDeductions.push({ id: s.id, name: s.name, amount, desired, capped: amount < desired });
       running -= amount;
     });
-    return { lessonId: lt.id, lessonLabel: lt.label, base, militaryRate: mil, subsidyDeductions, total: Math.max(0, running) };
+    return { lessonId: lt.id, lessonLabel: own ? `${lt.label} · own pony` : lt.label, base, list, militaryRate: mil, militaryDiscount, ownPony: own, subsidyDeductions, total: Math.max(0, running) };
   };
   // --- Tournament team registration (Teams tab). The fee is shown; nothing
   // is charged until card payment is live. ---
@@ -3245,7 +3735,10 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   const fillFromMember = (m) => {
     setName(m.name);
     setMobile(m.mobile || '');
-    setHandicap(m.handicap == null ? '' : String(m.handicap));
+    // The handicap for the day's ground: the arena one on an arena day.
+    const rec = m.id ? playerDb.find(x => x.id === m.id) || m : recordByName(m.name) || m;
+    const h = recordHandicapOn(rec, isArenaDay());
+    setHandicap(h === null ? (m.handicap == null ? '' : String(m.handicap)) : String(h));
     // Availability is day-specific — it depends on that day's throw-in and
     // chukka times — so we deliberately do NOT carry it across sessions (same
     // reasoning as chukkas). Clear it; it defaults to this day's throw-in /
@@ -3295,6 +3788,28 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   };
 
   // The roster / waiting-list entry for whoever is filling the form in.
+  // The player record the form is for, when there is one.
+  const signupRecord = (cleanedName) => {
+    if (memberBooking) return bookingFor === 'me' ? myPlayer : teammates.find(t => t.id === bookingFor) || null;
+    return recordByName(cleanedName);
+  };
+  // On an arena day the handicap in the form is the arena one: the entry
+  // keeps the grass one as `handicap`, and the arena one as `arenaHandicap`
+  // when it is not simply what the player's record says.
+  const signupHandicaps = (h, cleanedName) => {
+    if (!isArenaDay()) return { handicap: h };
+    const rec = signupRecord(cleanedName);
+    const grass = recordHandicapOn(rec, false);
+    return {
+      handicap: grass === null ? h : grass,
+      ...(rec && recordHandicapOn(rec, true) === h ? {} : { arenaHandicap: h }),
+    };
+  };
+  // The form's handicap, written back to the record by an admin.
+  const syncSignupHandicap = (h, cleanedName) => {
+    const rec = signupRecord(cleanedName);
+    if (rec) syncRecordHandicaps([{ rec, handicap: h, arena: isArenaDay() }]);
+  };
   const signupEntry = ({ h, c, cleanedName }) => ({
     id: Date.now(),
     // Who booked this, when sign-in is on: it lets a member take their own
@@ -3310,7 +3825,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     bookedBy: memberBooking && bookingFor !== 'me' && myName ? myName : undefined,
     name: cleanedName,
     mobile: mobile.trim() || undefined,
-    handicap: h,
+    ...signupHandicaps(h, cleanedName),
     chukkas: c,
     // Stored as HH:MM string; empty = available from the throw-in (default)
     availableFrom: availableFrom || fmtTime(throwInMin),
@@ -3335,14 +3850,14 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   };
 
   // What a chukka booking will cost, as text: shown when the booking is
-  // made, but nothing is charged until card payment is live. '' when there
+  // made, but nothing is charged until card payment is live. null when there
   // is nothing to pay.
   const bookingPrice = (cleanedName, c, wantsPony, dayKey = activeDay) => {
     const rec = playerDb.find(x => (x.name || '').trim().toLowerCase() === cleanedName.toLowerCase());
     const subject = rec || { membership: 'none', military: false, subsidies: [] };
     const bd = priceBooking(subject, c, wantsPony ? 'club' : 'none', dayKey);
-    if (bd.total <= 0) return '';
-    return `\u00a3${fmtMoney(bd.total)}${bd.instructional ? ' (session price, pony included)' : wantsPony ? ' (incl. pony hire)' : ''}`;
+    if (bd.total <= 0) return null;
+    return { total: bd.total, text: `\u00a3${fmtMoney(bd.total)}${bd.instructional ? (bd.ownPony ? ' (session price, own pony)' : ' (session price, pony included)') : wantsPony ? ' (incl. pony hire)' : ''}` };
   };
 
   const handleAdd = () => {
@@ -3356,20 +3871,27 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       { list: players, message: (e) => `${e.name} is already on the roster${captainMode ? ' \u2014 adjust their chukkas with the +/\u2212 buttons.' : ` for this ${activeDayConfig.fullLabel}.`}` },
     ]);
     if (v.error) return setError(v.error);
-    const newPlayer = signupEntry(v);
-    saveRoster([...players, newPlayer]);
-    upsertMember(newPlayer);
     const price = bookingPrice(v.cleanedName, v.c, ponyHire);
+    const newPlayer = { ...signupEntry(v), bookedAt: Date.now() };
+    syncSignupHandicap(v.h, v.cleanedName);
+    const bookDay = activeDay;
+    saveRoster([...players, newPlayer])
+      .then(() => bookingEmail({ event: 'booked', kind: 'chukka', day: bookDay, entryId: String(newPlayer.id) }));
+    upsertMember(newPlayer);
     const who = newPlayer.bookedBy ? `${v.cleanedName} added` : 'Added';
     setBookingMsg(price
-      ? `${who} to the roster \u2014 ${price}, payable by card once online payment is live.`
+      ? `${who} to the roster \u2014 ${price.text}, payable by card once online payment is live.`
       : `${who} to the roster \u2014 no charge.`);
     clearSignupForm();
     saveSchedule(null);
   };
 
   const removePlayer = (id) => {
-    saveRoster(players.filter(p => p.id !== id));
+    const gone = players.find(p => p.id === id);
+    const day = activeDay;
+    saveRoster(players.filter(p => p.id !== id)).then(() => {
+      if (gone) bookingEmail({ event: 'cancelled', kind: 'chukka', day, entryId: String(id), ...cancelWho(gone) });
+    });
     saveSchedule(null);
   };
 
@@ -3396,8 +3918,11 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       return setError('That email address looks off — please double-check.');
     }
     const entry = { ...signupEntry(v), email: cleanedEmail || undefined, addedAt: Date.now() };
+    syncSignupHandicap(v.h, v.cleanedName);
     const place = waitingList.length + 1;
-    saveWaitlist([...waitingList, entry]);
+    const wlDay = activeDay;
+    saveWaitlist([...waitingList, entry])
+      .then(() => bookingEmail({ event: 'booked', kind: 'waitlist', day: wlDay, entryId: String(entry.id) }));
     // Nobody is billed for waiting — the charge is raised if and when the
     // captain moves them onto the roster.
     setBookingMsg(entry.bookedBy
@@ -3411,20 +3936,27 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   const promoteFromWaitlist = (id) => {
     const entry = waitingList.find(w => w.id === id);
     if (!entry) return;
-    const { addedAt, ...player } = entry;
-    saveRoster([...players, player]);
+    const { addedAt, ...waiting } = entry;
+    const price = bookingPrice(waiting.name, waiting.chukkas, !!waiting.ponyHire);
+    const player = { ...waiting, bookedAt: Date.now() };
+    const day = activeDay;
+    saveRoster([...players, player])
+      .then(() => bookingEmail({ event: 'booked', kind: 'chukka', day, entryId: String(player.id) }));
     upsertMember(player);
     saveWaitlist(waitingList.filter(w => w.id !== id));
     saveSchedule(null);
-    const price = bookingPrice(player.name, player.chukkas, !!player.ponyHire);
     // Stamped with the day so the prompt cannot follow the captain onto
     // another tab, where its date and throw-in would be wrong.
-    setPromoted({ ...entry, price, day: activeDay });
+    setPromoted({ ...entry, price: price ? price.text : '', day: activeDay });
   };
 
   const removeFromWaitlist = (id) => {
     setPromoted(prev => (prev && prev.id === id ? null : prev));
-    saveWaitlist(waitingList.filter(w => w.id !== id));
+    const gone = waitingList.find(w => w.id === id);
+    const day = activeDay;
+    saveWaitlist(waitingList.filter(w => w.id !== id)).then(() => {
+      if (gone) bookingEmail({ event: 'cancelled', kind: 'waitlist', day, entryId: String(id), ...cancelWho(gone) });
+    });
   };
 
   // Prefilled "you're on" email, so telling someone takes one tap rather than
@@ -3451,7 +3983,26 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     setAddingTo(null);
     // Arena polo plays 3-a-side, so cap the arena draw at 3 v 3; grass is 4 v 4.
     const maxPerTeam = (ground || '').trim().toLowerCase() === 'arena' ? 3 : 4;
-    const result = buildSchedule(players, throwInMin, maxPerTeam);
+    // On the arena the draw balances on arena handicaps and leaves room for the roll.
+    const build = (opts) => buildSchedule(withGroundHandicaps(players), throwInMin, maxPerTeam, rollFor(), opts);
+    let result = build();
+    // A redraw. The draw itself is deterministic — the same roster always gives
+    // the same draw — so pressing Redraw used to put back exactly the teams on
+    // screen and looked as if it did nothing. Now it reseeds the sides: of a
+    // dozen reseeded draws, the best-balanced one whose teams differ from the
+    // current draw's is taken (the current one stays if no other is possible).
+    if (schedule && schedule.chukkas && !schedule.manual) {
+      const sides = (sc) => sc.chukkas.map(ck => ck.teamA.map(p => p.id).sort().join(',') + '|' + ck.teamB.map(p => p.id).sort().join(',')).join(';');
+      const worst = (sc) => sc.chukkas.reduce((w, ck) => Math.max(w, Math.abs(ck.sumA - ck.sumB)), 0);
+      const now = sides(schedule);
+      let best = null;
+      for (let i = 0; i < 12; i++) {
+        const cand = build({ shuffle: true });
+        if (!cand || sides(cand) === now) continue;
+        if (!best || worst(cand) < worst(best)) best = cand;
+      }
+      if (best) result = best;
+    }
     saveSchedule(result);
     setTimeout(() => scheduleRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
   };
@@ -3495,6 +4046,27 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
 
   // Toggle pony hire for a player (captain only). Unlike VIP/no-consecutive this
   // doesn't affect the draw — only what they're charged — so the schedule stands.
+  // An admin changes a player's handicap on the list: on an arena day the
+  // arena handicap, otherwise the grass one. The entry, the club's record for
+  // that ground and any draw already made all take the new figure; the draw
+  // keeps who plays when and only has its team sums worked out again.
+  const setEntryHandicap = (id, value, dk = activeDay) => {
+    const h = numOrNull(value);
+    const entry = (rosters[dk] || []).find(p => p.id === id);
+    if (h === null || !entry) return;
+    const arena = isArenaDay(dk);
+    const updated = (rosters[dk] || []).map(p => (p.id === id ? (arena ? { ...p, arenaHandicap: h } : { ...p, handicap: h }) : p));
+    saveRoster(updated, dk);
+    const rec = recordForEntry(entry);
+    if (rec) syncRecordHandicaps([{ rec, handicap: h, arena }]);
+    const sched = schedules[dk];
+    if (sched && sched.chukkas) {
+      const sum = (team) => team.reduce((t, p) => t + (Number(p.handicap) || 0), 0);
+      const fix = (team) => team.map(p => (p.id === id ? { ...p, handicap: h } : p));
+      saveSchedule({ ...sched, chukkas: sched.chukkas.map(ck => { const teamA = fix(ck.teamA); const teamB = fix(ck.teamB); return { ...ck, teamA, teamB, sumA: sum(teamA), sumB: sum(teamB) }; }) }, dk);
+    }
+  };
+
   const togglePonyHire = (id) => {
     const updated = players.map(p => p.id === id ? { ...p, ponyHire: !p.ponyHire } : p);
     saveRoster(updated);
@@ -3631,8 +4203,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   // so sums refresh and a published draw un-publishes.
   const setChukkaCell = (chukkaIdx, playerId, side) => {
     if (!schedule) return;
-    const player = players.find(p => p.id === playerId);
-    if (!player) return;
+    const found = players.find(p => p.id === playerId);
+    if (!found) return;
+    const player = { ...found, handicap: groundHandicap(found) };
     updateSchedule((ck, idx) => {
       if (idx !== chukkaIdx) return ck;
       const teamA = ck.teamA.filter(p => p.id !== playerId);
@@ -3645,8 +4218,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   };
 
   const addToChukka = (chukkaIdx, playerId) => {
-    const player = players.find(p => p.id === playerId);
-    if (!player || !schedule) return;
+    const found = players.find(p => p.id === playerId);
+    if (!found || !schedule) return;
+    const player = { ...found, handicap: groundHandicap(found) };
     const ck = schedule.chukkas[chukkaIdx];
     // No strict per-chukka cap — uneven teams are acceptable
     updateSchedule((ck, idx) => {
@@ -3659,6 +4233,59 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       return { ...ck, teamB: [...ck.teamB, player] };
     });
     setAddingTo(null);
+  };
+
+  // ── A draw built by hand ─────────────────────────────────────────────
+  // The captain can skip the automatic draw: start with empty chukkas, timed
+  // like any other draw (the arena roll included), and put riders in with the
+  // same add / move / swap tools the automatic draw is edited with. Chukkas
+  // can be added to or taken off the end of either kind of draw.
+  const blankChukka = (c, n, roll) => ({
+    idx: c, number: c + 1, time: chukkaTime(c, throwInMin, roll), isEarly: c < n / 2,
+    teamA: [], teamB: [], sumA: 0, sumB: 0, playerCount: 0,
+  });
+  const suggestedChukkas = () => {
+    const perChukka = isArenaDay() ? 6 : 8;
+    const asked = players.reduce((t, p) => t + (Number(p.chukkas) || 0), 0);
+    return Math.max(1, Math.min(12, Math.ceil(asked / perChukka) || 4));
+  };
+  const startManualDraw = (count) => {
+    const n = Math.max(1, Math.min(12, parseInt(count, 10) || suggestedChukkas()));
+    const roll = rollFor();
+    setError('');
+    setActivePlayer(null);
+    setAddingTo(null);
+    saveSchedule({
+      chukkas: Array.from({ length: n }, (_, c) => blankChukka(c, n, roll)),
+      numChukkas: n, totalSlots: 0, unplaced: [], capped: [], reduced: [], manual: true,
+      ...(roll ? { roll: { after: roll.after, mins: roll.mins } } : {}),
+    });
+    setTimeout(() => scheduleRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
+  };
+  const addChukkaToDraw = () => {
+    if (!schedule) return;
+    const n = schedule.numChukkas + 1;
+    if (n > 12) return;
+    const roll = rollFor();
+    const chukkas = [...schedule.chukkas.map(ck => ({ ...ck, isEarly: ck.idx < n / 2 })), blankChukka(n - 1, n, roll)];
+    saveSchedule({ ...schedule, chukkas, numChukkas: n });
+  };
+  const removeLastChukka = () => {
+    if (!schedule || schedule.numChukkas <= 1) return;
+    const last = schedule.chukkas[schedule.numChukkas - 1];
+    const drop = () => {
+      const n = schedule.numChukkas - 1;
+      saveSchedule({ ...schedule, chukkas: schedule.chukkas.slice(0, n).map(ck => ({ ...ck, isEarly: ck.idx < n / 2 })), numChukkas: n });
+      setActivePlayer(null);
+      setAddingTo(null);
+    };
+    if (!last.playerCount) { drop(); return; }
+    setConfirmModal({
+      title: `Remove chukka ${last.number}?`,
+      message: `${last.playerCount} rider${last.playerCount === 1 ? ' is' : 's are'} in it and will come out of the draw for that chukka.`,
+      confirmLabel: 'Remove chukka',
+      onConfirm: drop,
+    });
   };
 
   // ── WhatsApp integration ─────────────────────────────
@@ -3690,8 +4317,11 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     if (ground) text += `📍 ${ground}${pinOf(ground) ? ` — ${placeUrl(pinOf(ground))}` : ''}\n`;
     text += `\n`;
 
+    const rolls = rollsInDraw(schedule.roll, schedule.numChukkas, throwInMin);
     schedule.chukkas.forEach(ck => {
       const diff = Math.abs(ck.sumA - ck.sumB);
+      const r = rolls.find(x => x.after === ck.number - 1);
+      if (r) text += `🚜 _Arena roll ${r.from}–${r.to}_\n\n`;
       text += `*Chukka ${ck.number} · ${ck.time}*  (${ck.teamA.length}v${ck.teamB.length}`;
       if (ck.playerCount > 0) text += ` · Δ${diff}`;
       text += `)\n`;
@@ -3747,7 +4377,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     let text = `*PoloACT Demo Polo Club*\n`;
     text += `_${activeDayConfig.fullLabel} Chukkas — ${dateStr}_\n`;
     if (ground) text += `📍 ${ground}${pinOf(ground) ? ` — ${placeUrl(pinOf(ground))}` : ''}\n`;
-    text += `🐎 Chukkas: ${times}\n\n`;
+    text += `🐎 Chukkas: ${times}\n`;
+    rollsInDraw(schedule.roll, schedule.numChukkas, throwInMin).forEach(r => { text += `🚜 Arena roll after chukka ${r.after}: ${r.from}–${r.to}\n`; });
+    text += `\n`;
     text += '```\n';
     text += header + '\n';
     text += rows.join('\n') + '\n';
@@ -3836,8 +4468,10 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   // open it as a styled spreadsheet (the same trick used for years).
   const exportXLSX = () => {
     if (!schedule) return;
-    const sortedPlayers = [...players].sort((a, b) => b.handicap - a.handicap);
+    const sortedPlayers = withGroundHandicaps(players).sort((a, b) => b.handicap - a.handicap);
     const dateStr = getDateStr();
+    const cols = drawColumns();
+    const rollCell = `style="background-color:#ece4d2; color:#1c1612; font-weight:700; text-align:center; vertical-align:middle; padding:4px; border:1px solid #d4c8a8; font-size:12px; line-height:1.6;"`;
 
     const headerDate = `style="background-color:#6b1f2a; color:#f4ecd8; font-family:Georgia,serif; font-style:italic; font-weight:500; text-align:center; padding:10px; border:1px solid #d4c8a8; font-size:13px;"`;
     const headerTime = `style="background-color:#e9dec3; color:#6b1f2a; font-weight:600; text-align:center; padding:8px; border:1px solid #d4c8a8; font-size:12px; mso-number-format:'\\@';"`;
@@ -3859,8 +4493,8 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     // Row 1: Date (merged cols 0–2) + time headers
     html += `<tr>`;
     html += `<td colspan="3" ${headerDate}>${dateStr}${ground ? ' · ' + ground : ''}</td>`;
-    schedule.chukkas.forEach(ck => {
-      html += `<td ${headerTime}>${ck.time}</td>`;
+    cols.forEach(c => {
+      html += `<td ${headerTime}>${c.roll ? c.roll.from : c.ck.time}</td>`;
     });
     html += `</tr>`;
 
@@ -3869,8 +4503,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     html += `<td ${headerCol}>Name</td>`;
     html += `<td ${headerCol}>Handicap</td>`;
     html += `<td ${headerCol}>Chukkas</td>`;
-    schedule.chukkas.forEach((_, i) => {
-      html += `<td ${headerChukka}>Chukka ${i + 1}</td>`;
+    cols.forEach(c => {
+      // A roll: one cell from here to the foot, ROLL written down it.
+      html += c.roll ? `<td rowspan="${sortedPlayers.length + 1}" ${rollCell}>R<br>O<br>L<br>L</td>` : `<td ${headerChukka}>Chukka ${c.i + 1}</td>`;
     });
     html += `</tr>`;
 
@@ -3881,7 +4516,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       html += `<td style="background-color:${altBg}; padding:8px 12px; font-weight:500; color:#1c1612; border:1px solid #d4c8a8; font-size:12px;">${p.name}</td>`;
       html += `<td style="background-color:#ffffff; text-align:center; padding:8px; color:#1c1612; border:1px solid #d4c8a8; font-size:12px;">${fmtH(p.handicap)}</td>`;
       html += `<td style="background-color:#ffffff; text-align:center; padding:8px; color:#1c1612; border:1px solid #d4c8a8; font-size:12px;">${p.chukkas}</td>`;
-      schedule.chukkas.forEach(ck => {
+      cols.filter(c => c.ck).forEach(({ ck }) => {
         const inA = ck.teamA.find(x => x.id === p.id);
         const inB = ck.teamB.find(x => x.id === p.id);
         if (inA) html += `<td ${cellB}>B</td>`;
@@ -3906,9 +4541,22 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   };
 
   // ── Render the team-sheet to a Canvas (reusable for PNG export + WhatsApp share) ──
+  // The draw's columns in order: each chukka, and an arena roll after any
+  // chukka the surface is rolled after — the roll has its own column, its
+  // time at the head and no play in it.
+  const drawColumns = (sched = schedule, start = throwInMin) => {
+    const rolls = rollsInDraw(sched.roll, sched.numChukkas, start);
+    const out = [];
+    sched.chukkas.forEach((ck, i) => {
+      out.push({ ck, i });
+      const r = rolls.find(x => x.after === ck.number);
+      if (r) out.push({ roll: r });
+    });
+    return out;
+  };
   const renderScheduleCanvas = () => {
     if (!schedule) return null;
-    const sortedPlayers = [...players].sort((a, b) => b.handicap - a.handicap);
+    const sortedPlayers = withGroundHandicaps(players).sort((a, b) => b.handicap - a.handicap);
     const dateStr = getDateStr();
     const N = schedule.numChukkas;
 
@@ -3921,8 +4569,12 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     const hcpW = 60;
     const chukkasW = 60;
     const chukkaW = 90;
+    const rollW = 44;
+    const cols = [];
+    let colX = nameW + hcpW + chukkasW;
+    drawColumns().forEach(c => { const w = c.roll ? rollW : chukkaW; cols.push({ ...c, x: colX, w }); colX += w; });
 
-    const tableW = nameW + hcpW + chukkasW + chukkaW * N;
+    const tableW = colX;
     const tableH = headerRowH * 2 + rowH * sortedPlayers.length;
     const W = padding * 2 + tableW;
     const H = padding * 2 + titleH + tableH;
@@ -3960,15 +4612,28 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     ctx.font = 'italic 500 13px Georgia, serif';
     ctx.fillText(dateStr, tx + (nameW + hcpW + chukkasW) / 2, y + headerRowH / 2);
 
-    schedule.chukkas.forEach((ck, i) => {
-      const cx = tx + nameW + hcpW + chukkasW + i * chukkaW;
+    cols.forEach(c => {
+      const cx = tx + c.x;
       ctx.fillStyle = '#e9dec3';
-      ctx.fillRect(cx, y, chukkaW, headerRowH);
+      ctx.fillRect(cx, y, c.w, headerRowH);
       ctx.fillStyle = '#6b1f2a';
-      ctx.font = '600 12px -apple-system, "Helvetica Neue", Arial, sans-serif';
-      ctx.fillText(ck.time, cx + chukkaW / 2, y + headerRowH / 2);
+      ctx.font = `600 ${c.roll ? 11 : 12}px -apple-system, "Helvetica Neue", Arial, sans-serif`;
+      ctx.fillText(c.roll ? c.roll.from : c.ck.time, cx + c.w / 2, y + headerRowH / 2);
     });
     y += headerRowH;
+    // Each roll: one merged cell from the label row down, ROLL written down it.
+    cols.filter(c => c.roll).forEach(c => {
+      const cx = tx + c.x;
+      const h = headerRowH + rowH * sortedPlayers.length;
+      ctx.fillStyle = '#ece4d2';
+      ctx.fillRect(cx, y, c.w, h);
+      ctx.fillStyle = '#1c1612';
+      ctx.font = '700 13px -apple-system, "Helvetica Neue", Arial, sans-serif';
+      const letters = ['R', 'O', 'L', 'L'];
+      const gap = 18;
+      const top = y + h / 2 - (gap * (letters.length - 1)) / 2;
+      letters.forEach((l, k) => ctx.fillText(l, cx + c.w / 2, top + k * gap));
+    });
 
     // Row 2: column labels
     ctx.fillStyle = '#6b1f2a';
@@ -3978,12 +4643,12 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     ctx.fillText('NAME', tx + nameW / 2, y + headerRowH / 2);
     ctx.fillText('HCP', tx + nameW + hcpW / 2, y + headerRowH / 2);
     ctx.fillText('C', tx + nameW + hcpW + chukkasW / 2, y + headerRowH / 2);
-    schedule.chukkas.forEach((_, i) => {
-      const cx = tx + nameW + hcpW + chukkasW + i * chukkaW;
+    cols.filter(c => c.ck).forEach(c => {
+      const cx = tx + c.x;
       ctx.fillStyle = '#e9dec3';
-      ctx.fillRect(cx, y, chukkaW, headerRowH);
+      ctx.fillRect(cx, y, c.w, headerRowH);
       ctx.fillStyle = '#6b1f2a';
-      ctx.fillText(`CHUKKA ${i + 1}`, cx + chukkaW / 2, y + headerRowH / 2);
+      ctx.fillText(`CHUKKA ${c.i + 1}`, cx + c.w / 2, y + headerRowH / 2);
     });
     y += headerRowH;
 
@@ -4009,10 +4674,10 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       ctx.fillText(String(p.chukkas), tx + nameW + hcpW + chukkasW / 2, y + rowH / 2);
 
       // Chukka cells
-      schedule.chukkas.forEach((ck, ci) => {
-        const inA = ck.teamA.find(x => x.id === p.id);
-        const inB = ck.teamB.find(x => x.id === p.id);
-        const cx = tx + nameW + hcpW + chukkasW + ci * chukkaW;
+      cols.filter(c => c.ck).forEach(({ ck, x, w: chukkaW }) => {
+        const inA = ck.teamA.find(q => q.id === p.id);
+        const inB = ck.teamB.find(q => q.id === p.id);
+        const cx = tx + x;
         if (inA) {
           ctx.fillStyle = 'rgba(42, 74, 110, 0.15)';
           ctx.fillRect(cx, y, chukkaW, rowH);
@@ -4037,7 +4702,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     // Grid lines
     ctx.strokeStyle = '#d4c8a8';
     ctx.lineWidth = 1;
-    const colWidths = [nameW, hcpW, chukkasW, ...Array(N).fill(chukkaW)];
+    const colWidths = [nameW, hcpW, chukkasW, ...cols.map(c => c.w)];
     let lineX = tx;
     for (let i = 0; i <= colWidths.length; i++) {
       // Row 1 (the date) is a single merged cell across the first three columns,
@@ -4053,10 +4718,18 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     const rowHeights = [headerRowH, headerRowH, ...Array(sortedPlayers.length).fill(rowH)];
     let lineY = padding + titleH;
     for (let i = 0; i <= rowHeights.length; i++) {
-      ctx.beginPath();
-      ctx.moveTo(tx, Math.round(lineY) + 0.5);
-      ctx.lineTo(tx + tableW, Math.round(lineY) + 0.5);
-      ctx.stroke();
+      // Below the time row a roll column is one merged cell: no lines across it.
+      const inner = i >= 2 && i < rowHeights.length;
+      const segs = [];
+      let from = tx;
+      if (inner) cols.filter(c => c.roll).forEach(c => { segs.push([from, tx + c.x]); from = tx + c.x + c.w; });
+      segs.push([from, tx + tableW]);
+      segs.forEach(([a, b]) => {
+        ctx.beginPath();
+        ctx.moveTo(a, Math.round(lineY) + 0.5);
+        ctx.lineTo(b, Math.round(lineY) + 0.5);
+        ctx.stroke();
+      });
       if (i < rowHeights.length) lineY += rowHeights[i];
     }
 
@@ -4637,7 +5310,12 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     if (!match) return;
     if (match.handicap !== null && match.handicap !== undefined) setTHandicap(String(match.handicap));
     const players = (match.players || []).filter(p => p.name?.trim())
-      .map(p => ({ name: p.name, handicap: (p.handicap === 0 || p.handicap) ? String(p.handicap) : '' }));
+      .map(p => {
+        const rec = playerDb.find(x => (x.name || '').trim().toLowerCase() === p.name.trim().toLowerCase());
+        const rh = recordHandicapOn(rec, fixtureOnArena(fx));
+        const h = rh !== null ? rh : p.handicap;
+        return { name: p.name, handicap: (h === 0 || h) ? String(h) : '', member: rec ? (rec.membership || 'none') !== 'none' : null };
+      });
     if (!players.length) return;
     setTSquads(prev => {
       const next = { ...prev };
@@ -4653,12 +5331,95 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   const removeSquadPlayer = (dayKey, idx) =>
     setTSquads(prev => ({ ...prev, [dayKey]: (prev[dayKey] || []).filter((_, i) => i !== idx) }));
 
+  // What a team's entry costs, from the rate card. A military tournament is
+  // one flat military team fee whoever plays in it. Otherwise each named
+  // player carries a share of their own category's team fee — a team of four
+  // with two members and two non-members pays half the member fee plus half
+  // the non-member fee — so the total always sits between the two. The person
+  // entering pays it all and collects the shares from the others.
+  const entryLength = (fx) => (fixtureDays(fx).length >= 2 ? 2 : 1);
+  const entryFeeFor = (cat, len) => {
+    const opts = entryOptions(cat);
+    const hit = opts.find(o => new RegExp(`(^|[^0-9])${len}\\s*(day|d\\b)`, 'i').test(`${o.label} ${o.id}`)) || opts[len === 2 ? 1 : 0] || opts[0];
+    return hit ? Number(hit.fee) || 0 : 0;
+  };
+  const isClubMember = (name) => {
+    const rec = playerDb.find(p => (p.name || '').trim().toLowerCase() === String(name || '').trim().toLowerCase());
+    return !!(rec && (rec.membership || 'none') !== 'none');
+  };
+  // A player's seat in a team entry: a full seat, half of one (two players
+  // sharing it — the chukkas on a day, or a day each), or a reserve, who pays
+  // nothing unless they play. The fee is split by seat: a half seat carries
+  // half a share.
+  const seatOf = (r) => (r && (r.reserve || r.seat === 'reserve') ? 'reserve' : r && (r.half || r.seat === 'half') ? 'half' : 'full');
+  const SEAT_WEIGHT = { full: 1, half: 0.5, reserve: 0 };
+  const priceTeamEntry = (fx, rows) => {
+    const named = (rows || []).filter(r => (r.name || '').trim());
+    const len = entryLength(fx);
+    const weight = (r) => SEAT_WEIGHT[seatOf(r)];
+    const W = named.reduce((n, r) => n + weight(r), 0) || 1;
+    if (fx.military) {
+      const total = entryFeeFor('military', len);
+      return { military: true, len, total, shares: named.map(r => ({ name: r.name.trim(), member: null, seat: seatOf(r), share: total * weight(r) / W })) };
+    }
+    const memberFee = entryFeeFor('member', len);
+    const nonFee = entryFeeFor('nonmember', len);
+    const shares = named.map(r => {
+      const member = r.member == null ? isClubMember(r.name) : !!r.member;
+      return { name: r.name.trim(), member, seat: seatOf(r), share: (member ? memberFee : nonFee) * weight(r) / W };
+    });
+    return { military: false, len, memberFee, nonFee, total: shares.reduce((n, x) => n + x.share, 0), shares };
+  };
+  // Team handicap with seats: reserves left out; a half seat counts once, at
+  // the higher of the players sharing it.
+  const seatedHandicap = (rows) => {
+    const h = (r) => (r.handicap === '' || r.handicap == null || isNaN(Number(r.handicap)) ? 0 : Number(r.handicap));
+    const named = (rows || []).filter(r => (r.name || '').trim());
+    const full = named.filter(r => seatOf(r) === 'full').reduce((n, r) => n + h(r), 0);
+    const halves = named.filter(r => seatOf(r) === 'half').map(h).sort((a, b) => b - a);
+    return full + halves.filter((_, i) => i % 2 === 0).reduce((n, x) => n + x, 0);
+  };
+  // Players from the database that match what has been typed in a squad row,
+  // best first — shown as tappable suggestions under the name.
+  const squadSuggestions = (typed, taken) => {
+    const q = String(typed || '').trim().toLowerCase();
+    if (q.length < 2) return [];
+    if (playerDb.some(p => (p.name || '').trim().toLowerCase() === q)) return [];
+    const takenSet = new Set((taken || []).map(n => String(n || '').trim().toLowerCase()).filter(Boolean));
+    return playerDb
+      .filter(p => p.name && !p.name.includes('/') && !takenSet.has(p.name.trim().toLowerCase()))
+      .map(p => {
+        const n = p.name.toLowerCase();
+        const score = n.startsWith(q) ? 3 : n.split(/\s+/).some(w => w.startsWith(q)) ? 2 : n.includes(q) ? 1 : 0;
+        return { p, score };
+      })
+      .filter(x => x.score > 0)
+      .sort((a, b) => b.score - a.score || (a.p.active === false) - (b.p.active === false) || a.p.name.localeCompare(b.p.name))
+      .slice(0, 4).map(x => x.p);
+  };
+  // Fill a squad row from a player record: name, handicap and member or not.
+  const pickSquadPlayer = (dayKey, idx, rec, fx = null) => {
+    const rh = recordHandicapOn(rec, fixtureOnArena(fx));
+    setTSquads(prev => ({ ...prev, [dayKey]: (prev[dayKey] || []).map((row, i) => (i === idx ? {
+      ...row, name: rec.name, handicap: rh === null ? row.handicap : String(rh),
+      member: (rec.membership || 'none') !== 'none',
+    } : row)) }));
+  };
+
+  // The squad the fee is worked out on: the fullest day's.
+  const pricingSquad = (fx) => {
+    const days = fixtureDays(fx);
+    const rows = (tPerDay && days.length > 1 ? days : [days[0]]).map(d => tSquads[d.key] || []);
+    return rows.reduce((best, arr) => (arr.filter(r => (r.name || '').trim()).length > best.filter(r => (r.name || '').trim()).length ? arr : best), rows[0] || []);
+  };
+
   const registerTeam = (fx) => {
     setTError('');
     if (!tName.trim()) return setTError('Please enter a team name.');
     const days = fixtureDays(fx);
     const cleanRows = (rows) => (rows || [])
-      .map(r => ({ name: (r.name || '').trim(), handicap: r.handicap === '' || r.handicap == null ? null : parseInt(r.handicap, 10) }))
+      .map(r => ({ name: (r.name || '').trim(), handicap: r.handicap === '' || r.handicap == null ? null : parseInt(r.handicap, 10), ...(fx.military ? {} : { member: r.member == null ? isClubMember(r.name) : !!r.member }),
+        ...(seatOf(r) === 'reserve' ? { reserve: true } : seatOf(r) === 'half' ? { half: true } : {}) }))
       .filter(r => r.name);
     const usePerDay = tPerDay && days.length > 1;
     const daysOut = {};
@@ -4678,8 +5439,14 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     };
     if (tContact.trim()) entry.contact = tContact.trim();
     if (tMobile.trim()) entry.mobile = tMobile.trim();
+    // The fee as it stood when they entered, and who is paying it.
+    const fee = priceTeamEntry(fx, pricingSquad(fx));
+    entry.fee = { total: Math.round(fee.total * 100) / 100, military: fee.military, days: fee.len, shares: fee.shares.map(x => ({ ...x, share: Math.round(x.share * 100) / 100 })) };
+    if (myName) entry.bookedBy = myName;
     const list = teamSignups[fx.id] || [];
-    saveTeamSignups({ ...teamSignups, [fx.id]: [...list, entry] });
+    syncRecordHandicaps(squadHandicapChanges(fx, Object.values(daysOut).flat()));
+    Promise.resolve(saveTeamSignups({ ...teamSignups, [fx.id]: [...list, entry] }))
+      .then(() => bookingEmail({ event: 'booked', kind: 'tournament', fixtureId: String(fx.id), entryId: String(entry.id) }));
     // Remember this team (fullest day's squad) so it autofills next time.
     const canonical = Object.values(daysOut).reduce((best, arr) => arr.length > best.length ? arr : best, []);
     saveTeamsDb({ ...teamsDb, [entry.team.toLowerCase()]: { name: entry.team, handicap: entry.handicap, players: canonical } });
@@ -4691,7 +5458,8 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     const list = (teamSignups[fixtureId] || []).filter(s => s.id !== entryId);
     const next = { ...teamSignups };
     if (list.length === 0) delete next[fixtureId]; else next[fixtureId] = list;
-    saveTeamSignups(next);
+    return Promise.resolve(saveTeamSignups(next))
+      .then(() => bookingEmail({ event: 'cancelled', kind: 'tournament', fixtureId: String(fixtureId), entryId: String(entryId) }));
   };
 
   // ── Captain: add / edit / delete fixtures ─────────────────
@@ -4704,8 +5472,8 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     catch (e) { setFError('Saved locally only — check your connection.'); }
   };
   // A new fixture starts on this month and year; editing keeps the fixture's.
-  const openAddFixture = () => { setFError(''); resetTrophyUi(); const now = new Date(); setFixtureEditor({ month: ALL_MONTHS[now.getMonth()], year: now.getFullYear(), date: '', name: '', level: '', titleLines: [], trophyKey: '', event: false }); };
-  const openEditFixture = (fx) => { setFError(''); resetTrophyUi(); setFixtureEditor({ id: fx.id, month: fx.month, year: fixtureYear(fx), date: fx.date, name: fx.name, level: fx.level || '', titleLines: Array.isArray(fx.titleLines) ? [...fx.titleLines] : [], trophyKey: fx.trophyKey || '', event: !!fx.event }); };
+  const openAddFixture = () => { setFError(''); resetTrophyUi(); const now = new Date(); setFixtureEditor({ month: ALL_MONTHS[now.getMonth()], year: now.getFullYear(), date: '', name: '', level: '', titleLines: [], trophyKey: '', military: false, event: false }); };
+  const openEditFixture = (fx) => { setFError(''); resetTrophyUi(); setFixtureEditor({ id: fx.id, month: fx.month, year: fixtureYear(fx), date: fx.date, name: fx.name, level: fx.level || '', titleLines: Array.isArray(fx.titleLines) ? [...fx.titleLines] : [], trophyKey: fx.trophyKey || '', military: !!fx.military, event: !!fx.event }); };
 
   // ── The trophy photograph ──────────────────────────────────────────────
   // A trophy is played for year after year, so the photo is uploaded once and
@@ -4804,7 +5572,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     if (!ed.date.trim()) { setFError('Please enter a date, e.g. “Sat 30 & Sun 31 May”.'); return; }
     setFError('');
     const titleLines = (ed.titleLines || []).map(s => (s || '').trim()).filter(Boolean).slice(0, MAX_TITLE_LINES);
-    const clean = { month: ed.month, year: Number(ed.year) || fixtureYear(ed), date: ed.date.trim(), name: ed.name.trim(), level: ed.level.trim(), titleLines, trophyKey: (ed.trophyKey || '').trim(), event: !!ed.event };
+    const clean = { month: ed.month, year: Number(ed.year) || fixtureYear(ed), date: ed.date.trim(), name: ed.name.trim(), level: ed.level.trim(), titleLines, trophyKey: (ed.trophyKey || '').trim(), military: !!ed.military, event: !!ed.event };
     let next;
     if (ed.id) {
       next = fixtures.map(f => f.id === ed.id ? { ...f, ...clean } : f);
@@ -4867,7 +5635,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   };
   // The Fixtures tab's months, grouped into seasons: the season that is on or
   // coming up first, finished seasons after it, newest first. Each season's
-  // first month carries its heading.
+  // first month carries its heading. A finished season is archived: members
+  // see only the seasons that are on or to come, and an admin finds the rest
+  // under "Previous seasons" at the foot of the list.
   const fixtureMonths = (() => {
     const byMonth = new Map();
     fixtures.forEach((f) => {
@@ -4897,9 +5667,16 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     });
     const live = [...seasons.values()].filter(s => !s.ended).sort((a, b) => a.start - b.start);
     const done = [...seasons.values()].filter(s => s.ended).sort((a, b) => b.start - a.start);
-    return [...live, ...done].flatMap(s => s.months.map((m, i) => ({
+    const months = (list) => list.flatMap(s => s.months.map((m, i) => ({
       ...m, seasonHead: i === 0 ? { label: s.label, ended: s.ended, current: !s.ended && s.started } : null,
     })));
+    if (!captainMode || !done.length) return months(live);
+    const archived = done.reduce((n, s) => n + s.months.reduce((k, m) => k + m.list.length, 0), 0);
+    return [
+      ...months(live),
+      { key: 'archive-toggle', archiveToggle: true, seasons: done.length, fixtures: archived },
+      ...(showFixtureArchive ? months(done) : []),
+    ];
   })();
   const restoreOfficialFixtures = () => {
     if (!window.confirm('Restore the official fixture lists — the 2026 grass season and the 2026/27 arena season? This replaces the current list, including any fixtures you have added or edited.')) return;
@@ -4923,6 +5700,10 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
           </div>
           <input className="input-field" type="text" placeholder="Date e.g. Sat 30 & Sun 31 May" value={fixtureEditor.date} onChange={e => setEd('date', e.target.value)} style={{ padding: '12px 14px', fontSize: '14px' }} />
           <input className="input-field" type="text" placeholder="Handicap level e.g. −4 to 0 Goal (optional)" value={fixtureEditor.level} onChange={e => setEd('level', e.target.value)} style={{ padding: '12px 14px', fontSize: '15px' }} />
+          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: 'var(--ink)', cursor: 'pointer' }}>
+            <input type="checkbox" checked={!!fixtureEditor.military} onChange={e => setEd('military', e.target.checked)} />
+            Military tournament — entered at the military rate, whoever is in the team
+          </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: 'var(--ink)', cursor: 'pointer' }}>
             <input type="checkbox" checked={!!fixtureEditor.event} onChange={e => setEd('event', e.target.checked)} />
             This is an event (a party or social, not a tournament) — members answer Going / Not going
@@ -5080,7 +5861,734 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     .filter(p => nameInputLower === '' || (p.name || '').toLowerCase().includes(nameInputLower))
     .slice()
     .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
-    .slice(0, 8);
+    .slice(0, 8)
+    // Shown with the handicap for the day's ground.
+    .map(p => (isArenaDay() ? { ...p, handicap: recordHandicapOn(p, true) } : p));
+
+  // ── HOME — the member's dashboard (HomeDashboard.jsx, model in home.js) ──
+  // Everything below is read from state the app already holds; the booking
+  // goes through the same roster and waiting list paths as the
+  // Chukkas tab's form, so the captain sees a Home booking exactly as any other.
+  //
+  // Who is signed in. Home is the sign-in screen, so it wakes the provider
+  // (authFirebase.js) when it is shown, and so does any load on a device where
+  // somebody has signed in before. Sign-in stays DORMANT for the app at large
+  // (auth.enabled is false, so the captain PIN and every existing gate behave
+  // as before); a signed-in account is matched to the club's player list by
+  // accountLink.js, and that record is who Home books for.
+  const [authLoad, setAuthLoad] = useState(''); // '' | 'loading' | 'ok' | 'failed'
+  const authInstalled = authLoad === 'ok';
+  const [homeAuth, setHomeAuth] = useState(null); // AuthSheet start step | null
+  // A link from one of the club's emails (reset, confirm, sign-in), finished
+  // on the app's own screen. A sign-in link whose address was remembered on
+  // this device completes by itself; it only needs the screen when the
+  // address has to be asked for, or the link has gone stale.
+  const [emailAct, setEmailAct] = useState(readEmailAction);
+  const actionPage = emailAct && emailAct.mode !== 'signIn' ? emailAct
+    : (auth.pendingLink || auth.linkError) ? { mode: 'signIn', code: '', pending: auth.pendingLink, error: auth.linkError } : null;
+  const closeActionPage = (next) => {
+    clearEmailAction();
+    setEmailAct(null);
+    if (window.auth && (window.auth.pendingLink || window.auth.linkError)) {
+      window.auth.pendingLink = false; window.auth.linkError = '';
+    }
+    setActiveTab('home');
+    if (next) setHomeAuth(next);
+  };
+  useEffect(() => {
+    if (authLoad || !(activeTab === 'home' || hadSignIn())) return;
+    setAuthLoad('loading');
+    import('./auth-provider').then(m => m.installClubAuth())
+      .then(() => setAuthLoad('ok'))
+      .catch(() => setAuthLoad('failed'));
+  }, [activeTab, authLoad]);
+  // Known either way: the provider has reported who (if anyone) is signed in.
+  // Until its first report the snapshot is still the dormant default, whose
+  // method list is empty — that is what tells the two apart. If the SDK could
+  // not load at all, Home shows the sign-in screen rather than spinning.
+  const authSettled = authLoad === 'failed' || (authInstalled && auth.ready && (auth.methods || []).length > 0);
+  useEffect(() => { if (authSettled && authInstalled) noteSignIn(!!auth.user); }, [authSettled, auth.user && auth.user.uid]); // eslint-disable-line react-hooks/exhaustive-deps
+  const homeSignedIn = !!auth.user;
+  const homePlayer = homeSignedIn ? myPlayer : null;
+  // Chukkas and Lessons join the bar once somebody is signed in, or the
+  // captain PIN is on.
+  const loggedOn = homeSignedIn || captainMode;
+  // A restore onto Chukkas or Lessons by someone signed out goes to Home —
+  // but only once it is known they are signed out, or a member returning to
+  // the app would be bounced off their own page while sign-in wakes.
+  useEffect(() => {
+    if (!loaded || loggedOn || !MEMBER_TABS.includes(activeTab)) return;
+    if (hadSignIn() && !authSettled) return;
+    setActiveTab('home');
+  }, [loaded, loggedOn, activeTab, authSettled]);
+  const homeAccount = homeSignedIn ? {
+    name: (auth.profile && auth.profile.name) || auth.user.displayName || '',
+    email: auth.user.email || '',
+    photo: photoOf(auth.user, auth.profile),
+    ownPhoto: (auth.profile && auth.profile.photo) || '',
+    providerPhoto: auth.user.photoURL || '',
+    providers: auth.user.providers || [],
+    team: (homePlayer && homePlayer.team) || '',
+    ambiguous: !myPlayer && !!(myMatch.candidates && myMatch.candidates.length > 1),
+  } : null;
+  const homeMoney = (n) => {
+    const v = Math.round((Number(n) || 0) * 100) / 100;
+    return `£${Number.isInteger(v) ? v.toLocaleString('en-GB') : fmtMoney(v)}`;
+  };
+  const firstNameOf = (n) => String(n || '').trim().split(/\s+/)[0] || '';
+  const homeSessionName = (cfg) => (cfg.note ? cfg.note.split(' · ')[0] : `${cfg.fullLabel} Chukkas`);
+
+  // This week's sessions in date order, each with where one player stands —
+  // the member, or a teammate they are booking for.
+  // Thursday and Friday are club sessions, booked from Lessons (see openDay).
+  const clubSessionForDay = (dk) => CLUB_SESSIONS.find(k => k.dayKey === dk) || null;
+  const homeSessionsFor = (homePlayer) => {
+    const now = Date.now();
+    return DAY_KEYS.map((k) => {
+      const cfg = DAY_CONFIG[k];
+      const date = nextChukkaDate(k);
+      const startMin = throwInMins[k];
+      const start = new Date(date);
+      start.setHours(Math.floor(startMin / 60), startMin % 60, 0, 0);
+      const roster = rosters[k] || [];
+      const wl = waitlists[k] || [];
+      const entry = homePlayer ? roster.find(e => isMine(e, homePlayer)) || null : null;
+      const wIdx = homePlayer && !entry ? wl.findIndex(e => isMine(e, homePlayer)) : -1;
+      const block = bookingBlock(k);
+      const hBlock = homePlayer && !captainMode ? handicapBlockReason(homePlayer.handicap, k) : '';
+      let status = 'open';
+      if (entry) status = 'booked';
+      else if (wIdx >= 0) status = 'waitlisted';
+      else if (hBlock) status = 'blocked';
+      else if (block === 'full' && !captainMode) status = 'full';
+      else if (block && !captainMode) status = 'closed';
+      const showDraw = !!schedules[k] && (captainMode || drawPublished[k]);
+      return {
+        key: k, name: homeSessionName(cfg), fullDay: cfg.fullLabel, blurb: cfg.blurb,
+        viaLessons: !!clubSessionForDay(k),
+        dow: cfg.label.toUpperCase(), dayNum: String(date.getDate()),
+        dateLabel: date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }),
+        time: fmtTime(startMin), start, ground: grounds[k] || '',
+        fixed: fixedChukkasFor(k), max: maxChukkasFor(k), instructional: !!cfg.instructional,
+        // The same "Available from / to" choices as the Chukkas form: a member
+        // may start up to three chukkas in and leave from the fifth on.
+        fromTimes: (captainMode ? [0, 1, 2, 3, 4, 5, 6, 7] : [0, 1, 2, 3]).map(i => chukkaTime(i, startMin, rollFor(k))),
+        toTimes: (captainMode ? [0, 1, 2, 3, 4, 5, 6, 7] : [4, 5, 6, 7]).map(i => chukkaTime(i, startMin, rollFor(k))),
+        status, reason: hBlock || (block ? bookingClosedReason(k) : ''),
+        entry, waitPlace: wIdx + 1, slots: entry && showDraw ? mySlots(schedules[k], entry.id) : [],
+        players: roster.length, chukkasAsked: roster.reduce((sum, e) => sum + (Number(e.chukkas) || 0), 0),
+        cap: signupCap(k), block,
+      };
+    })
+      // A session drops off once it has been played (throw-in plus three hours).
+      .filter(s => s.start.getTime() + 3 * 3600000 > now)
+      .sort((a, b) => a.start - b.start);
+  };
+  const homeSessions = homeSessionsFor(homePlayer);
+
+  // Who Home may book for: the member, and anyone on their team. It is the
+  // same rule the Chukkas form applies (teammates, from the free-text team on
+  // the player record, which an admin sets), so the two never disagree.
+  const homeWhoRec = (who) => (!who || who === 'me' ? homePlayer : teammates.find(t => t.id === who) || null);
+  const homePeople = homePlayer ? [
+    { id: 'me', name: homePlayer.name, me: true, team: homePlayer.team || '' },
+    ...teammates.map(t => ({ id: t.id, name: t.name, handicapText: t.handicap == null || t.handicap === '' ? '' : fmtH(Number(t.handicap)) })),
+  ] : [];
+
+  const homeQuote = (k, n, pony, who) => {
+    const rec = homeWhoRec(who);
+    const self = !who || who === 'me';
+    const bd = priceBooking(rec, n, pony ? 'club' : 'none', k);
+    const mem = membershipById((rec && rec.membership) || 'none');
+    if (!self) {
+      const first = firstNameOf(rec && rec.name);
+      const note = bd.instructional ? `One price for the session, ${bd.ownPony ? 'on their own pony' : 'pony included'} \u2014 ${first} pays, not you.`
+        : bd.total <= 0 ? (mem.chukkasIncluded ? `Chukkas are included in ${first}\u2019s membership.` : 'Nothing to pay.')
+        : `${first} pays, not you \u2014 by card once online payment is live.`;
+      return { price: bd.total > 0 ? homeMoney(bd.total) : 'Included', note, total: bd.total };
+    }
+    const note = bd.instructional ? (bd.ownPony ? 'One price for the session, on your own pony.' : 'One price for the session, pony included.')
+      : bd.total <= 0 ? (mem.chukkasIncluded ? 'Chukkas are included in your membership.' : 'Nothing to pay.')
+      : mem.chukkasIncluded ? 'Chukkas are in your membership; this is the pony hire.'
+      : 'Payable by card once online payment is live — nothing is taken now.';
+    return { price: bd.total > 0 ? homeMoney(bd.total) : 'Included', note, total: bd.total };
+  };
+
+  // `opts` carries the rest of the Chukkas form: availableFrom / availableTo
+  // (HH:MM, empty for throw-in and the end) and noConsecutive.
+  const homeBook = async (k, n, pony, waitlist, who, opts = {}) => {
+    const self = !who || who === 'me';
+    const rec = homeWhoRec(who);
+    if (!homePlayer) return { error: 'Sign in to book.' };
+    if (!rec) return { error: 'You can book yourself or someone on your team.' };
+    const you = self ? 'You\u2019re' : `${firstNameOf(rec.name)}\u2019s`;
+    const cfg = DAY_CONFIG[k];
+    const block = bookingBlock(k);
+    if (cfg.instructional && rec.noInstructional) {
+      return { error: self ? 'You are marked not able to book instructional chukkas — speak to the captain.' : `${rec.name} is marked not able to book instructional chukkas.` };
+    }
+    if (!captainMode) {
+      if (block && !(waitlist && block === 'full')) return { error: bookingClosedReason(k) };
+      const hb = cfg.instructional ? instructionalBlockReason(rec, k) : handicapBlockReason(rec.handicap, k);
+      if (hb) return { error: hb };
+    }
+    if (rec.handicap === '' || rec.handicap == null || isNaN(Number(rec.handicap))) {
+      return { error: self ? 'The club has no handicap for you yet — ask the captain to add it, or book from the Chukkas tab.'
+        : `The club has no handicap for ${rec.name} yet — ask the captain to add it.` };
+    }
+    const roster = rosters[k] || [];
+    const wl = waitlists[k] || [];
+    if (roster.some(e => isMine(e, rec))) return { error: `${you} already on the ${cfg.fullLabel} list.` };
+    if (wl.some(e => isMine(e, rec))) return { error: `${you} already on the ${cfg.fullLabel} waiting list.` };
+    const c = fixedChukkasFor(k) || Math.max(1, Math.min(maxChukkasFor(k), parseInt(n, 10) || 1));
+    const from = opts.availableFrom || '';
+    const to = opts.availableTo || '';
+    if (from && to && parseTime(to) < parseTime(from)) return { error: '"Available to" must be the same as or later than "Available from".' };
+    const cleanedName = String(rec.name || '').trim().replace(/\s+/g, ' ');
+    const entry = {
+      id: Date.now(),
+      uid: auth.user ? auth.user.uid : undefined,
+      playerId: rec.id,
+      // Shown on the list beside a teammate's name, as the Chukkas form does.
+      bookedBy: self ? undefined : homePlayer.name,
+      name: cleanedName,
+      mobile: rec.mobile || undefined,
+      handicap: Number(rec.handicap),
+      chukkas: c,
+      bookedAt: Date.now(),
+      availableFrom: from || fmtTime(throwInMins[k]),
+      availableTo: to,
+      vip: false,
+      noConsecutive: cfg.instructional ? false : !!opts.noConsecutive,
+      ponyHire: !!pony,
+    };
+    if (waitlist && block === 'full' && !captainMode) {
+      await saveWaitlist([...wl, { ...entry, addedAt: Date.now() }], k);
+      bookingEmail({ event: 'booked', kind: 'waitlist', day: k, entryId: String(entry.id) });
+      return { day: k, entryId: entry.id, playerId: rec.id, waitlisted: true, place: wl.length + 1 };
+    }
+    const price = bookingPrice(cleanedName, c, !!pony, k);
+    await saveRoster([...roster, entry], k);
+    upsertMember(entry);
+    await saveSchedule(null, k);
+    bookingEmail({ event: 'booked', kind: 'chukka', day: k, entryId: String(entry.id) });
+    return { day: k, entryId: entry.id, playerId: rec.id, priceText: price ? homeMoney(price.total) : '' };
+  };
+
+  // Undo straight after booking: off the list.
+  const homeUndo = async (r) => {
+    if (!r || !r.day) return;
+    const mail = { event: 'cancelled', kind: r.waitlisted ? 'waitlist' : 'chukka', day: r.day, entryId: String(r.entryId), playerId: String(r.playerId) };
+    if (r.waitlisted) {
+      await saveWaitlist((waitlists[r.day] || []).filter(e => e.id !== r.entryId), r.day);
+      if (r.playerId != null) bookingEmail(mail);
+      return;
+    }
+    await saveRoster((rosters[r.day] || []).filter(e => e.id !== r.entryId), r.day);
+    if (r.playerId != null) bookingEmail(mail);
+    await saveSchedule(null, r.day);
+  };
+
+  // ── Amend or cancel, from a booking email ──────────────────────────────
+  // The email's button opens the app with ?manage=… (bookingEmail.js). The
+  // request waits for sign-in, then opens "Your booking" on Home. Who may
+  // change a booking is the same as who may make or take one off: the member,
+  // their team, or an admin.
+  const [manageReq, setManageReq] = useState(() => manageRequest());
+  useEffect(() => { if (manageReq) clearManageRequest(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (manageReq && homeSignedIn) { setActiveTab('home'); window.scrollTo(0, 0); }
+  }, [!!manageReq, homeSignedIn]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const mayManage = (e) => !!e && (captainMode || entryIsMe(e) || entryIsTeammate(e)
+    || (!!auth.user && !!e.uid && e.uid === auth.user.uid)
+    || (!!homePlayer && sameName(e.name, homePlayer.name)));
+  const findManaged = (req) => {
+    if (!req) return null;
+    if (req.kind === 'lesson') {
+      const slot = lessonSlots.find(sl => String(sl.id) === String(req.slotId)) || null;
+      const booking = slot ? (slot.bookings || []).find(b => String(b.id) === String(req.bookingId)) || null : null;
+      return { slot, booking };
+    }
+    const list = (req.kind === 'waitlist' ? waitlists[req.day] : rosters[req.day]) || [];
+    const entry = DAY_CONFIG[req.day] ? list.find(e => String(e.id) === String(req.entryId)) || null : null;
+    return { entry, place: entry ? list.indexOf(entry) + 1 : 0 };
+  };
+
+  const homeManage = (() => {
+    if (!manageReq || !homeSignedIn) return null;
+    const f = findManaged(manageReq);
+    const key = JSON.stringify(manageReq);
+    if (manageReq.kind === 'lesson') {
+      const { slot, booking } = f;
+      const session = !!(slot && slot.kind);
+      const kindLabel = session ? ((clubSessionById(slot.kind) || {}).label || 'Club session') : booking ? `${booking.type === 'group' ? 'Group' : 'Individual'} lesson` : 'Lesson';
+      const hrs = booking ? Number(booking.hours) || 1 : 1;
+      return {
+        key, kind: 'lesson', missing: !booking, allowed: !!booking && mayManage(booking),
+        title: kindLabel, dateText: slot ? lessonDateLabel(slot.date) : '', time: slot ? `${slot.start}–${slot.end}` : '',
+        ground: (slot && slot.ground) || '', coach: (slot && slot.coach) || '',
+        personName: booking ? booking.name : '', personIsMe: !!booking && !!homePlayer && (booking.playerId === homePlayer.id || sameName(booking.name, homePlayer.name)),
+        pony: !!(booking && booking.ponyHire), ponyIncluded: !session,
+        ...(() => {
+          // A lesson's price depends on the pony; a session's does not here.
+          if (session || !booking) return {};
+          const rec = playerDb.find(p => p.id === booking.playerId) || null;
+          const h = Number(booking.hours) || 1;
+          return { ponyPrices: { club: quoteLesson(rec, booking.type, h, true).money, own: quoteLesson(rec, booking.type, h, false).money } };
+        })(),
+        lessonText: session ? 'The whole session' : `${hrs} hour${hrs === 1 ? '' : 's'}`,
+        bookedBy: (booking && booking.bookedBy && booking.bookedBy !== booking.name) ? booking.bookedBy : '',
+      };
+    }
+    const k = manageReq.day;
+    const cfg = DAY_CONFIG[k] || {};
+    const e = f.entry;
+    const startMin = throwInMins[k];
+    const date = DAY_CONFIG[k] ? nextChukkaDate(k) : new Date();
+    return {
+      key, kind: manageReq.kind, missing: !e, allowed: !!e && mayManage(e),
+      title: homeSessionName(cfg) || cfg.fullLabel || 'Chukkas',
+      dateText: date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }),
+      time: startMin != null ? fmtTime(startMin) : '', ground: grounds[k] || '',
+      personName: e ? e.name : '', personIsMe: !!e && !!homePlayer && (e.playerId === homePlayer.id || sameName(e.name, homePlayer.name)),
+      chukkas: e ? Number(e.chukkas) || 1 : 2, pony: !!(e && e.ponyHire),
+      from: e && e.availableFrom && startMin != null && e.availableFrom !== fmtTime(startMin) ? e.availableFrom : '',
+      to: (e && e.availableTo) || '', noConsecutive: !!(e && e.noConsecutive),
+      fixed: DAY_CONFIG[k] ? fixedChukkasFor(k) : null, max: DAY_CONFIG[k] ? maxChukkasFor(k) : 4, instructional: !!cfg.instructional,
+      fromTimes: startMin == null ? [] : (captainMode ? [0, 1, 2, 3, 4, 5, 6, 7] : [0, 1, 2, 3]).map(i => chukkaTime(i, startMin, rollFor(k))),
+      toTimes: startMin == null ? [] : (captainMode ? [0, 1, 2, 3, 4, 5, 6, 7] : [4, 5, 6, 7]).map(i => chukkaTime(i, startMin, rollFor(k))),
+      waitPlace: manageReq.kind === 'waitlist' ? f.place : 0,
+    };
+  })();
+
+  const manageAmend = async (d) => {
+    const req = manageReq;
+    const f = findManaged(req);
+    if (!f) return { error: 'Nothing to change.' };
+    if (req.kind === 'lesson') {
+      const { slot, booking } = f;
+      if (!booking) return { error: 'That booking is no longer in the diary.' };
+      if (!mayManage(booking)) return { error: 'You can change your own bookings, or your team’s.' };
+      const next = { ...booking, ponyHire: !!d.pony, amendedAt: Date.now() };
+      let note = '';
+      // The pony changes a lesson's price; say what it is now.
+      if (!slot.kind && !!d.pony !== !!booking.ponyHire) {
+        const rec = playerDb.find(p => p.id === booking.playerId) || null;
+        const q = quoteLesson(rec, booking.type, Number(booking.hours) || 1, !!d.pony);
+        note = `The price is now ${homeMoney(q.total)}.`;
+      }
+      await saveLessonSlots(lessonSlots.map(sl => (sl.id === slot.id ? { ...sl, bookings: (sl.bookings || []).map(b => (b.id === booking.id ? next : b)) } : sl)));
+      bookingEmail({ event: 'amended', kind: 'lesson', slotId: slot.id, bookingId: booking.id });
+      return { ok: true, note };
+    }
+    const k = req.day;
+    const cfg = DAY_CONFIG[k];
+    const e = f.entry;
+    if (!e) return { error: 'That booking is no longer on the list.' };
+    if (!mayManage(e)) return { error: 'You can change your own bookings, or your team’s.' };
+    const block = bookingBlock(k);
+    if (!captainMode && block && block !== 'full') return { error: `${bookingClosedReason(k)} Ask the captain to change it.` };
+    const from = d.from || '';
+    const to = d.to || '';
+    if (from && to && parseTime(to) < parseTime(from)) return { error: '"To" must be the same as or later than "From".' };
+    const c = fixedChukkasFor(k) || Math.max(1, Math.min(maxChukkasFor(k), parseInt(d.chukkas, 10) || 1));
+    const next = {
+      ...e, chukkas: c, ponyHire: !!d.pony,
+      availableFrom: from || fmtTime(throwInMins[k]), availableTo: to,
+      noConsecutive: cfg.instructional ? false : !!d.noConsecutive, amendedAt: Date.now(),
+    };
+    let note = '';
+    if (req.kind === 'waitlist') {
+      await saveWaitlist((waitlists[k] || []).map(x => (x.id === e.id ? next : x)), k);
+    } else {
+      // A change of chukkas or pony changes the price; say what it is now.
+      if (c !== Number(e.chukkas) || !!d.pony !== !!e.ponyHire) {
+        const price = bookingPrice(e.name, c, !!d.pony, k);
+        note = price ? `The price is now ${homeMoney(price.total)}.` : 'Nothing to pay for it now.';
+      }
+      await saveRoster((rosters[k] || []).map(x => (x.id === e.id ? next : x)), k);
+      const drawChanged = c !== Number(e.chukkas) || next.availableFrom !== e.availableFrom
+        || next.availableTo !== (e.availableTo || '') || next.noConsecutive !== !!e.noConsecutive;
+      if (drawChanged) await saveSchedule(null, k);
+    }
+    bookingEmail({ event: 'amended', kind: req.kind, day: k, entryId: String(e.id) });
+    return { ok: true, note };
+  };
+
+  const manageCancel = async () => {
+    const req = manageReq;
+    const f = findManaged(req);
+    if (!f) return { error: 'Nothing to cancel.' };
+    if (req.kind === 'lesson') {
+      const { slot, booking } = f;
+      if (!booking) return { error: 'That booking is no longer in the diary.' };
+      if (!mayManage(booking)) return { error: 'You can cancel your own bookings, or your team’s.' };
+      await cancelLessonBooking(slot, booking); // email sent
+      return { ok: true };
+    }
+    const k = req.day;
+    const e = f.entry;
+    if (!e) return { error: 'That booking is no longer on the list.' };
+    if (!mayManage(e)) return { error: 'You can cancel your own bookings, or your team’s.' };
+    const pid = playerIdFor(e);
+    if (req.kind === 'waitlist') {
+      await saveWaitlist((waitlists[k] || []).filter(x => x.id !== e.id), k);
+    } else {
+      await saveRoster((rosters[k] || []).filter(x => x.id !== e.id), k);
+      await saveSchedule(null, k);
+    }
+    if (pid != null) bookingEmail({ event: 'cancelled', kind: req.kind, day: k, entryId: String(e.id), playerId: String(pid) });
+    return { ok: true };
+  };
+
+  // Home's "Your lessons": what the member and their team are booked on or
+  // waiting for, still to come.
+  const homeLessons = (() => {
+    if (!homePlayer) return [];
+    const people = [homePlayer, ...teammates.filter(t => t && t.id !== homePlayer.id)];
+    const now = Date.now();
+    const future = (slot) => slot && slot.date && new Date(`${slot.date}T${slot.end || slot.start || '23:59'}`).getTime() > now;
+    const title = (slot, type) => (slot.kind ? ((clubSessionById(slot.kind) || {}).label || slot.kind) : `${type === 'group' ? 'Group' : 'Individual'} lesson`);
+    const seen = new Set();
+    const out = [];
+    people.forEach((p) => {
+      lessonBookingsFor(lessonSlots, { playerId: p.id, name: p.name }).forEach(({ slot, booking }) => {
+        if (!future(slot) || seen.has(booking.id)) return; seen.add(booking.id);
+        const d = new Date(`${slot.date}T12:00:00`);
+        const end = fmtHM((parseHMLesson(booking.start || slot.start) || 0) + (Number(booking.hours) || 1) * 60);
+        out.push({ id: booking.id, slotId: slot.id, date: slot.date, waiting: false,
+          mon: d.toLocaleDateString('en-GB', { month: 'short' }).toUpperCase(), dayNum: String(d.getDate()),
+          title: title(slot, booking.type),
+          when: `${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}, ${slot.kind ? `${slot.start}–${slot.end}` : `${booking.start}–${end}`}`,
+          where: [slot.coach && `with ${slot.coach}`, slot.ground].filter(Boolean).join(' · '),
+          who: p.id === homePlayer.id ? '' : `For ${p.name}`, sort: `${slot.date} ${booking.start || slot.start}` });
+      });
+      lessonWaitingFor(lessonSlots, { playerId: p.id, name: p.name }).forEach(({ slot, entry, place }) => {
+        if (!future(slot) || seen.has(entry.id)) return; seen.add(entry.id);
+        const d = new Date(`${slot.date}T12:00:00`);
+        out.push({ id: entry.id, slotId: slot.id, date: slot.date, waiting: true, place,
+          mon: d.toLocaleDateString('en-GB', { month: 'short' }).toUpperCase(), dayNum: String(d.getDate()),
+          title: title(slot, entry.type),
+          when: `${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}, ${slot.start}–${slot.end}`,
+          where: [slot.coach && `with ${slot.coach}`, slot.ground].filter(Boolean).join(' · '),
+          who: p.id === homePlayer.id ? '' : `For ${p.name}`, sort: `${slot.date} ${slot.start}` });
+      });
+    });
+    return out.sort((a, b) => a.sort.localeCompare(b.sort));
+  })();
+  const homeCancelLesson = async (it) => {
+    const slot = lessonSlots.find(s => s.id === it.slotId);
+    if (!slot) return { error: 'That is no longer in the diary.' };
+    if (it.waiting) {
+      const entry = (slot.waiting || []).find(w => w.id === it.id);
+      return entry ? leaveLessonWaiting(slot, entry) : { error: 'Already off the waiting list.' };
+    }
+    const booking = (slot.bookings || []).find(b => b.id === it.id);
+    if (!booking) return { error: 'That booking has already gone.' };
+    if (!mayManage(booking)) return { error: 'You can cancel your own bookings, or your team’s.' };
+    const promoted = await cancelLessonBooking(slot, booking);
+    return { message: `Cancelled.${promoted && promoted.length ? ` ${promoted.map(x => x.booking.name).join(', ')} came off the waiting list into the place.` : ''}` };
+  };
+  const homeOpenLesson = (it) => {
+    setLessonsFocus({ date: it.date, slotId: it.slotId, filter: 'all', at: Date.now() });
+    setActiveTab('lessons');
+    window.scrollTo(0, 0);
+  };
+  // Notifications on this device, for a signed-in member.
+  const [pushStatus, setPushStatus] = useState('unsupported');
+  const [pushMessage, setPushMessage] = useState('');
+  useEffect(() => {
+    if (!auth.user || !pushSupported()) { setPushStatus('unsupported'); return; }
+    pushState().then(setPushStatus).catch(() => {});
+  }, [auth.user && auth.user.uid]); // eslint-disable-line react-hooks/exhaustive-deps
+  const togglePush = async () => {
+    setPushMessage('');
+    try {
+      if (pushStatus === 'on') { setPushStatus(await disablePush()); setPushMessage('Notifications are off on this device.'); }
+      else {
+        setPushStatus(await enablePush({ uid: auth.user && auth.user.uid, email: auth.user && auth.user.email }));
+        setPushMessage(captainMode ? 'You’ll be told here of every booking, cancellation and entry.' : 'You’ll be told here if a waiting-list place comes up.');
+      }
+    } catch (e) { setPushMessage(e.message || 'Notifications could not be switched on.'); setPushStatus(await pushState()); }
+  };
+
+  const homeMeView = homePlayer ? {
+    id: homePlayer.id,
+    name: homePlayer.name,
+    handicapText: homePlayer.handicap === '' || homePlayer.handicap == null || isNaN(Number(homePlayer.handicap)) ? null : fmtH(Number(homePlayer.handicap)),
+    membershipText: membershipShort(membershipById(homePlayer.membership || 'none').label, homePlayer.membership),
+    handicapRaw: homePlayer.handicap === '' || homePlayer.handicap == null ? null : homePlayer.handicap,
+    mobile: homePlayer.mobile || '',
+    // Every lesson and club session still to come that the member is booked
+    // on — Home counts them beside their chukkas. A booking stays counted
+    // until its slot has finished.
+    lessonsBooked: lessonBookingsFor(lessonSlots, { playerId: homePlayer.id, name: homePlayer.name })
+      .filter(({ slot }) => slot && slot.date && new Date(`${slot.date}T${slot.end || slot.start || '23:59'}`).getTime() > Date.now())
+      .length,
+  } : null;
+
+  const homeFixtures = upcomingFixtures(fixtures, parseFixtureDateRange, new Date(), 3).map(({ fx, live }) => ({
+    id: fx.id, name: fx.name, date: fx.date, where: fx.level || '',
+    entered: isEntered(fx, homePlayer, interest, teamSignups),
+    closed: isInterestClosed(fx), live,
+  }));
+
+  // ── Enter a tournament from Home ──────────────────────────────────────
+  // The same team entry the Fixtures tab takes — team-signups, priced by
+  // priceTeamEntry from the rate card, remembered in teams-db — walked
+  // through on Home in three steps: pick the tournament, name the team,
+  // review and pay. One squad plays every day; a captain can still set
+  // per-day squads from the Fixtures tab. Entries close the night before
+  // the first day, as Register interest does, and events take no teams.
+  // A player as the tournament sheet sees them, with the handicap for the
+  // tournament's ground (the arena one in the arena season).
+  const homeEntryPlayer = (rec, fxId) => {
+    const h = recordHandicapOn(rec, fixtureOnArena(fxId && fixtures.find(f => f.id === fxId)));
+    return {
+      id: rec.id, name: rec.name, rank: rec.rank || '',
+      handicap: h == null ? '' : String(h), handicapText: h == null ? '' : fmtH(h),
+      member: (rec.membership || 'none') !== 'none',
+    };
+  };
+  const homeFindPlayer = (name, fxId) => {
+    const rec = recordByName(name);
+    return rec ? homeEntryPlayer(rec, fxId) : null;
+  };
+  const inSquad = (team, name) => Object.values((team && team.days) || {})
+    .some(sq => (sq || []).some(x => x && (x.name || '').trim().toLowerCase() === String(name || '').trim().toLowerCase()));
+  // A fixture as Home's tournament screens see it.
+  const homeTourFx = (fx, range) => {
+    const closes = interestClosesAt(fx);
+    const teams = teamSignups[fx.id] || [];
+    return {
+      id: fx.id, name: fx.name, date: fx.date, level: fx.level || '', military: !!fx.military,
+      start: range.start, days: fixtureDays(fx).length,
+      mon: range.start.toLocaleDateString('en-GB', { month: 'short' }).toUpperCase(), dayNum: range.start.getDate(),
+      teams: teams.length,
+      entered: !!(homePlayer && teams.some(t => inSquad(t, homePlayer.name))),
+      closes: closes ? closes.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '') : '',
+    };
+  };
+  const homeTournaments = fixtures
+    .map(fx => ({ fx, range: parseFixtureDateRange(fx) }))
+    .filter(({ fx, range }) => !fx.event && range && range.end.getTime() > Date.now() && !isInterestClosed(fx))
+    .sort((a, b) => a.range.start - b.range.start)
+    .map(({ fx, range }) => homeTourFx(fx, range));
+  // The member's own entries still to be played: every team they are in, or
+  // entered on someone's behalf. Editable until the first day starts — after
+  // that the draw is made and a change is the captain's to make.
+  const homeMyEntries = (() => {
+    if (!homePlayer) return [];
+    const meName = homePlayer.name.trim().toLowerCase();
+    const out = [];
+    fixtures.forEach(fx => {
+      if (fx.event) return;
+      const range = parseFixtureDateRange(fx);
+      if (!range || range.end.getTime() < Date.now()) return;
+      (teamSignups[fx.id] || []).forEach(en => {
+        const booked = (en.bookedBy || '').trim().toLowerCase() === meName;
+        if (!booked && !inSquad(en, homePlayer.name)) return;
+        // Everyone across the days, once each, with their seat.
+        const squad = [];
+        Object.values(en.days || {}).forEach(arr => (arr || []).forEach(p => { if (p && p.name && !squad.some(x => x.name.trim().toLowerCase() === p.name.trim().toLowerCase())) squad.push(p); }));
+        // In the order the team was entered, which the fee's shares keep.
+        const order = ((en.fee && en.fee.shares) || []).map(x => String(x.name || '').trim().toLowerCase());
+        const rank = (p) => { const i = order.indexOf(p.name.trim().toLowerCase()); return i < 0 ? order.length : i; };
+        squad.sort((a, b) => rank(a) - rank(b));
+        out.push({
+          fixtureId: fx.id, entryId: en.id, team: en.team, handicap: en.handicap ?? null,
+          mobile: en.mobile || '', bookedBy: en.bookedBy || '', perDay: !!en.perDay,
+          players: squad.map(p => ({ name: p.name, handicap: p.handicap == null ? '' : String(p.handicap), member: p.member == null ? null : !!p.member,
+            seat: p.reserve ? 'reserve' : p.half ? 'half' : 'full', halfWhen: p.halfWhen || (p.half ? 'both' : '') })),
+          feeText: en.fee && en.fee.total > 0 ? homeMoney(en.fee.total) : '',
+          live: range.start.getTime() <= Date.now(), closed: isInterestClosed(fx), canEdit: range.start.getTime() > Date.now(),
+          start: range.start, fx: homeTourFx(fx, range),
+        });
+      });
+    });
+    return out.sort((a, b) => a.start - b.start);
+  })();
+  // One squad, validated, from the sheet's rows.
+  const homeSquadRows = (fx, rows) => (rows || [])
+    .map(r => {
+      const seat = seatOf(r);
+      const halfWhen = seat === 'half' ? (fixtureDays(fx).length > 1 ? (r.halfWhen || 'both') : 'both') : '';
+      return { name: (r.name || '').trim(), handicap: r.handicap === '' || r.handicap == null ? null : parseInt(r.handicap, 10), ...(fx.military ? {} : { member: r.member == null ? isClubMember(r.name) : !!r.member }),
+        ...(seat === 'reserve' ? { reserve: true } : seat === 'half' ? { half: true, halfWhen, share: halfWhen === 'both' || /s$/.test(halfWhen) } : {}) };
+    })
+    .filter(r => r.name);
+  // Who plays which day: a half seat taken on one day appears on that day's
+  // squad only ('d0', 'd0s' day 1; 'd1', 'd1s' day 2); everyone else on all.
+  const homeDaysFor = (fx, squad) => {
+    const days = {};
+    fixtureDays(fx).forEach((d, i) => {
+      days[d.key] = squad.filter(x => !x.half || !x.halfWhen || x.halfWhen === 'both' || x.halfWhen.startsWith(`d${i}`)).map(x => ({ ...x }));
+    });
+    return days;
+  };
+  const homeTour = {
+    list: homeTournaments,
+    find: homeFindPlayer,
+    suggest: (typed, taken, fxId) => squadSuggestions(typed, taken).map(r => homeEntryPlayer(r, fxId)),
+    // Teams this member has played in, their own team first, for one-tap
+    // naming; picking one brings its last squad with it.
+    myTeams: () => {
+      if (!homePlayer) return [];
+      const known = knownTeams();
+      const out = [];
+      const add = (n) => { const t = String(n || '').trim(); if (t && !out.some(x => x.toLowerCase() === t.toLowerCase())) out.push(t); };
+      add(homePlayer.team);
+      Object.values(known).forEach(t => { if ((t.players || []).some(x => x && (x.name || '').trim().toLowerCase() === homePlayer.name.trim().toLowerCase())) add(t.name); });
+      return out.slice(0, 6);
+    },
+    known: (name, fxId) => {
+      const t = knownTeams()[String(name || '').trim().toLowerCase()];
+      if (!t) return null;
+      return {
+        name: t.name, handicap: t.handicap,
+        players: (t.players || []).filter(x => x && (x.name || '').trim()).map(x => homeFindPlayer(x.name, fxId)
+          || { name: x.name.trim(), handicap: x.handicap == null ? '' : String(x.handicap), handicapText: x.handicap == null ? '' : fmtH(Number(x.handicap)), member: null }),
+      };
+    },
+    quote: (fxId, rows) => {
+      const fx = fixtures.find(f => f.id === fxId);
+      if (!fx) return null;
+      const q = priceTeamEntry(fx, rows);
+      return {
+        ...q, totalText: homeMoney(q.total),
+        memberFeeText: homeMoney(q.memberFee), nonFeeText: homeMoney(q.nonFee),
+        shares: q.shares.map(x => ({ ...x, shareText: homeMoney(x.share) })),
+      };
+    },
+    enter: (fxId, { team, handicap, mobile, rows }) => {
+      const fx = fixtures.find(f => f.id === fxId);
+      if (!fx) return { error: 'That tournament is no longer listed.' };
+      if (isInterestClosed(fx)) return { error: 'Entries for this tournament have closed.' };
+      const name = String(team || '').trim();
+      if (!name) return { error: 'Give your team a name.' };
+      if ((teamSignups[fx.id] || []).some(x => (x.team || '').trim().toLowerCase() === name.toLowerCase())) {
+        return { error: `A team called ${name} is already entered. Pick another name.` };
+      }
+      const squad = homeSquadRows(fx, rows);
+      if (!squad.length) return { error: 'Add at least one player.' };
+      const days = homeDaysFor(fx, squad);
+      const fee = priceTeamEntry(fx, rows);
+      const r2 = (n) => Math.round(n * 100) / 100;
+      const entry = {
+        id: Date.now(), team: name,
+        handicap: handicap === '' || handicap == null || isNaN(parseInt(handicap, 10)) ? null : parseInt(handicap, 10),
+        perDay: Object.values(days).some(d => d.length !== squad.length), days,
+        fee: { total: r2(fee.total), military: fee.military, days: fee.len, shares: fee.shares.map(x => ({ ...x, share: r2(x.share) })) },
+      };
+      if (myName) { entry.contact = myName; entry.bookedBy = myName; }
+      if (String(mobile || '').trim()) entry.mobile = String(mobile).trim();
+      syncRecordHandicaps(squadHandicapChanges(fx, squad));
+      Promise.resolve(saveTeamSignups({ ...teamSignups, [fx.id]: [...(teamSignups[fx.id] || []), entry] }))
+        .then(() => bookingEmail({ event: 'booked', kind: 'tournament', fixtureId: fx.id, entryId: String(entry.id) }));
+      saveTeamsDb({ ...teamsDb, [name.toLowerCase()]: { name, handicap: entry.handicap, players: squad.map(({ halfWhen, share, ...x }) => x) } });
+      return { entry, fixtureId: fx.id, totalText: homeMoney(entry.fee.total) };
+    },
+    withdraw: (fxId, entryId) => removeTeam(fxId, entryId),
+    mine: homeMyEntries,
+    // Amend an entry from Home: team name, players, mobile. Keeps the entry's
+    // id (the draw points at it) and who booked it; the fee is worked out
+    // again from the new squad. A per-day squad the captain set becomes one
+    // squad for every day — Home edits one team, not one per day.
+    update: (fxId, entryId, { team, handicap, mobile, rows }) => {
+      const fx = fixtures.find(f => f.id === fxId);
+      if (!fx) return { error: 'That tournament is no longer listed.' };
+      const list = teamSignups[fx.id] || [];
+      const prev = list.find(e => e.id === entryId);
+      if (!prev) return { error: 'That entry has already been withdrawn.' };
+      const range = parseFixtureDateRange(fx);
+      if (range && range.start.getTime() <= Date.now()) return { error: 'The tournament has started, so the entry can only be changed by the captain now.' };
+      const name = String(team || '').trim();
+      if (!name) return { error: 'Give your team a name.' };
+      if (list.some(x => x.id !== entryId && (x.team || '').trim().toLowerCase() === name.toLowerCase())) {
+        return { error: `A team called ${name} is already entered. Pick another name.` };
+      }
+      const squad = homeSquadRows(fx, rows);
+      if (!squad.length) return { error: 'Keep at least one player, or withdraw the entry instead.' };
+      const days = homeDaysFor(fx, squad);
+      const fee = priceTeamEntry(fx, rows);
+      const r2 = (n) => Math.round(n * 100) / 100;
+      const entry = {
+        ...prev, team: name, amendedAt: Date.now(),
+        handicap: handicap === '' || handicap == null || isNaN(parseInt(handicap, 10)) ? null : parseInt(handicap, 10),
+        perDay: Object.values(days).some(d => d.length !== squad.length), days,
+        fee: { total: r2(fee.total), military: fee.military, days: fee.len, shares: fee.shares.map(x => ({ ...x, share: r2(x.share) })) },
+      };
+      if (String(mobile || '').trim()) entry.mobile = String(mobile).trim(); else delete entry.mobile;
+      syncRecordHandicaps(squadHandicapChanges(fx, squad));
+      Promise.resolve(saveTeamSignups({ ...teamSignups, [fx.id]: list.map(e => (e.id === entryId ? entry : e)) }))
+        .then(() => bookingEmail({ event: 'amended', kind: 'tournament', fixtureId: fx.id, entryId: String(entryId) }));
+      saveTeamsDb({ ...teamsDb, [name.toLowerCase()]: { name, handicap: entry.handicap, players: squad.map(({ halfWhen, share, ...x }) => x) } });
+      return { entry, fixtureId: fx.id, totalText: homeMoney(entry.fee.total) };
+    },
+  };
+
+  // The captain's first look: the next session's list, and what is waiting.
+  const homeCaptain = captainMode && homeSessions.length ? (() => {
+    const s = homeSessions[0];
+    const monday = mondayOf(isoOf(new Date()));
+    const lessons = slotsInWeek(lessonSlots, monday).reduce((sum, sl) => sum + (sl.bookings || []).length, 0);
+    return {
+      sessionName: s.name, dateLabel: `${s.dateLabel}, ${s.time}`,
+      players: s.players, chukkas: s.chukkasAsked, cap: s.cap,
+      closes: s.block === 'cutoff' ? `Sign-ups closed ${cutoffLabel(s.key)}` : s.block ? 'Sign-ups closed' : `Sign-ups close ${cutoffLabel(s.key)}`,
+      waiting: DAY_KEYS.reduce((sum, k) => sum + (waitlists[k] || []).length, 0),
+      lessons, day: s.key,
+    };
+  })() : null;
+
+  // Thursday and Friday ARE the club's Ladies Only and Instructional
+  // sessions, and those are booked from the Lessons diary — so a tap on
+  // either day, here or on the Chukkas tab, opens the diary on the next such
+  // session rather than the day's old chukka list. With none on the diary
+  // yet it opens on that weekday, where the session will appear.
+  const [lessonsFocus, setLessonsFocus] = useState(null);
+  const openDay = (dk) => {
+    const kind = clubSessionForDay(dk);
+    if (!kind) { setActiveDay(dk); setActiveTab('chukkas'); window.scrollTo(0, 0); return; }
+    const today = localISO(new Date());
+    const next = lessonSlots
+      .filter(sl => sl && sl.kind === kind.id && sl.date >= today)
+      .sort((x, y) => (x.date + (x.start || '')).localeCompare(y.date + (y.start || '')))[0];
+    setLessonsFocus({ date: next ? next.date : localISO(nextChukkaDate(dk)), slotId: next ? next.id : '', filter: kind.id, at: Date.now() });
+    setActiveTab('lessons');
+    window.scrollTo(0, 0);
+  };
+  // Home's "Book a lesson or instructional chukka": the diary on Everything,
+  // landing on the next thing that can still be booked — a coaching window
+  // with hours free or an instructional session with places — else today.
+  const openLessonsNext = () => {
+    const today = localISO(new Date());
+    const open = (sl) => (sl.kind ? (sl.kind === 'instructional' && clubSessionSpots(sl) > 0) : lessonSlotOptions(sl, LESSON_SLOT_RATES).length > 0);
+    const next = lessonSlots
+      .filter(sl => sl && sl.date >= today && open(sl))
+      .sort((x, y) => (x.date + (x.start || '')).localeCompare(y.date + (y.start || '')))[0];
+    setLessonsFocus({ date: next ? next.date : today, slotId: next ? next.id : '', filter: 'all', at: Date.now() });
+    setActiveTab('lessons');
+    window.scrollTo(0, 0);
+  };
+  const homeOpenChukkas = (k) => openDay(k);
+  const homeOpenFixture = (id) => {
+    setActiveTab('fixtures');
+    if (expandedId !== id) toggleFixture(id);
+    setTimeout(() => {
+      const el = document.querySelector(`[data-fixture-id="${id}"]`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 150);
+  };
+  const homeGoCaptain = (area) => {
+    if (area === 'draw' && homeCaptain) { homeOpenChukkas(homeCaptain.day); return; }
+    if (area === 'lessons') setActiveTab('lessons');
+  };
+  const homeDirections = (ground) => {
+    const pin = pinOf(ground);
+    return pin ? directionsUrl(pin) : null;
+  };
 
   return (
     <>
@@ -5119,6 +6627,14 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
         .polo-app.stage-on .header-bg,
         .polo-app.stage-on .tabs,
         .polo-app.stage-on .notice-banner { display: none; }
+        /* Home is drawn dark (see HomeDashboard.jsx); the page around it
+           follows so it does not sit in a cream frame. */
+        .polo-app.home-on { background: #120d0b; }
+        .polo-app.home-on .app-footer { background: #120d0b !important; border-top-color: #3d2e24 !important; color: #9c8d77 !important; }
+        .polo-app.home-on .app-footer button { color: #9c8d77 !important; }
+        .polo-app.home-on .refresh-fab { background: #1f1714 !important; border-color: #b8924a !important; color: #d4a85a !important; }
+        /* The booking sheet covers the screen; nothing floats over it. */
+        body.hd-sheet-open .refresh-fab { display: none !important; }
         .display { font-family: 'Fraunces', Georgia, serif; font-weight: 500; }
         .display-italic { font-family: 'Fraunces', Georgia, serif; font-style: italic; font-weight: 400; }
         .label-eyebrow {
@@ -5338,7 +6854,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
         .input-field:focus {
           outline: none;
           border-color: var(--burgundy);
-          background: white;
+          /* background-color, not background: the shorthand would wipe a
+             select's arrow, or with the dark theme tile it across the box. */
+          background-color: white;
           box-shadow: 0 0 0 3px rgba(107, 31, 42, 0.10);
         }
         .input-field::placeholder { color: #b8ad8e; }
@@ -5409,6 +6927,13 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
           font-size: 15px;
         }
         .handicap-badge.gold { background: var(--gold); }
+        /* The admin's badge is a picker: same round badge, tap to change. */
+        select.handicap-pick {
+          -webkit-appearance: none; appearance: none; border: 2px solid var(--gold);
+          text-align: center; text-align-last: center; padding: 0; cursor: pointer;
+          font-family: 'Fraunces', serif; margin-right: 4px;
+        }
+        select.handicap-pick option { color: #1c1612; background: #fff; }
         .chukka-pill {
           background: var(--cream-warm);
           color: var(--burgundy);
@@ -5532,6 +7057,26 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
           border-radius: 6px;
           margin-bottom: 14px;
           overflow: hidden;
+        }
+        /* The arena roll between two chukkas: a break, not a card. */
+        .arena-roll-row {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 10px;
+          margin: -4px 0 14px;
+          padding: 8px 14px;
+          border: 1px dashed var(--line);
+          border-radius: 6px;
+          font-size: 12px;
+          letter-spacing: 0.5px;
+          color: var(--muted);
+        }
+        .arena-roll-row span:first-child {
+          text-transform: uppercase;
+          letter-spacing: 1.5px;
+          font-weight: 600;
+          color: var(--gold);
         }
         .chukka-card.early { border-left: 3px solid var(--burgundy); }
         .chukka-card.late  { border-left: 3px solid var(--gold); }
@@ -5971,12 +7516,40 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
           font-weight: 700;
           font-family: 'Fraunces', serif;
         }
+        /* The arena roll: one column, its time at the head, no play in it.
+           Set dark on a pale fill whatever the theme, like the draw's paper look. */
+        .captain-table .roll-cell {
+          background: #ece4d2 !important; color: #1c1612 !important;
+          width: 30px; min-width: 30px; padding: 0 !important;
+          text-align: center; vertical-align: middle;
+        }
+        .captain-table .roll-cell.roll-top { border-bottom-color: #ece4d2; }
+        .captain-table .roll-cell.roll-bottom { border-top-color: #ece4d2; }
+        .captain-table .roll-cell span {
+          writing-mode: vertical-rl; text-orientation: upright;
+          letter-spacing: 3px; font-size: 11px; font-weight: 700; text-transform: uppercase;
+        }
         .captain-table .empty-cell {
           background: white;
         }
         .captain-table tbody tr:nth-child(even) td.name-cell {
           background: var(--cream-pale);
         }
+        /* The name stays in view while a wide draw scrolls sideways. */
+        .captain-table tbody td.name-cell { position: sticky; left: -16px; z-index: 1; background: white; box-shadow: inset -1px 0 0 var(--line), 2px 0 4px rgba(0,0,0,0.06); }
+        .captain-table td.cell-tap { cursor: pointer; min-width: 44px; height: 32px; }
+        @media (hover: hover) { .captain-table td.cell-tap:hover { outline: 2px solid var(--gold); outline-offset: -2px; } }
+        .captain-table td.cell-picked { outline: 2px solid var(--burgundy); outline-offset: -2px; }
+        .cell-pick {
+          display: flex; flex-direction: column; align-items: center; gap: 2px;
+          padding: 14px 10px; border-radius: 6px; font-family: 'Fraunces', serif; font-size: 17px;
+          font-weight: 700; cursor: pointer; border: 2px solid transparent;
+        }
+        .cell-pick small { font-family: 'Outfit', sans-serif; font-size: 11px; font-weight: 500; opacity: 0.75; }
+        .cell-pick.pick-blue { background: #2a4a6e; color: #fff; }
+        .cell-pick.pick-two { background: #f4ecd8; color: #1c1612; border-color: #d4c8a8; }
+        .cell-pick.pick-out { background: transparent; color: var(--danger); border-color: var(--line); font-size: 14px; flex-direction: row; justify-content: center; }
+        .cell-pick.on { border-color: var(--gold); box-shadow: 0 0 0 2px var(--gold); }
 
         /* Share modal */
         .share-backdrop {
@@ -6328,7 +7901,8 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
         .reveal { animation: fadeInScale 0.4s ease-out; }
       `}</style>
 
-      <div className={`polo-app${stageMode ? ' stage-on' : ''}`}>
+      <style>{LUX_CSS}</style>
+      <div className={`polo-app lux${stageMode ? ' stage-on' : ''}${activeTab === 'home' ? ' home-on' : ''}`}>
         {/* Desktop fixture board. Renders only above the breakpoint and only in
             captain mode; every edit goes through the same updaters the phone
             editor uses, so the two views cannot diverge. */}
@@ -6388,9 +7962,12 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
             dayKey={activeDay}
             setDayKey={setActiveDay}
             rosterCounts={Object.fromEntries(DAY_KEYS.map(k => [k, (rosters[k] || []).length]))}
-            players={players}
+            players={withGroundHandicaps(players)}
             schedule={schedule}
             throwInMin={throwInMin}
+            arenaRoll={isArenaDay() ? (arenaRolls[activeDay] || ARENA_ROLL_DEFAULT) : null}
+            onArenaRoll={(r) => applyArenaRoll(r)}
+            rollsInDraw={schedule ? rollsInDraw(schedule.roll, schedule.numChukkas, throwInMin) : []}
             ground={ground}
             groundOptions={GROUND_OPTIONS}
             chukkaTime={chukkaTime}
@@ -6413,6 +7990,10 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
             setCell={setChukkaCell}
             onGenerate={generate}
             onClearDraw={clearDraw}
+            onManualDraw={startManualDraw}
+            suggestedChukkas={suggestedChukkas()}
+            onAddChukka={addChukkaToDraw}
+            onRemoveChukka={removeLastChukka}
             onWhatsApp={publishToWhatsApp}
             onXLSX={exportXLSX}
             onPNG={exportPNG}
@@ -6492,9 +8073,19 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
             posing as peers of the member ones. On a phone the same markup is
             restyled into a bottom bar — see the .tabs media query. */}
         <nav className="tabs">
-          <button className={`tab-btn ${activeTab === 'chukkas' ? 'active' : ''}`} onClick={() => setActiveTab('chukkas')}>
-            <span className="tab-icon" aria-hidden="true">🏇</span><span>Chukkas</span>
+          <button className={`tab-btn ${activeTab === 'home' ? 'active' : ''}`} onClick={() => setActiveTab('home')}>
+            <span className="tab-icon" aria-hidden="true">🏠</span><span>Home</span>
           </button>
+          {loggedOn && (
+            <button className={`tab-btn ${activeTab === 'chukkas' ? 'active' : ''}`} onClick={() => setActiveTab('chukkas')}>
+              <span className="tab-icon" aria-hidden="true">🏇</span><span>Chukkas</span>
+            </button>
+          )}
+          {loggedOn && (
+            <button className={`tab-btn ${activeTab === 'lessons' ? 'active' : ''}`} onClick={() => setActiveTab('lessons')}>
+              <span className="tab-icon" aria-hidden="true">🎓</span><span>Lessons</span>
+            </button>
+          )}
           <button className={`tab-btn ${activeTab === 'fixtures' ? 'active' : ''}`} onClick={() => setActiveTab('fixtures')}>
             <span className="tab-icon" aria-hidden="true">📅</span><span>Fixtures</span>
           </button>
@@ -6519,6 +8110,55 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
             {playerDb.filter(p => p.active !== false && !(p.name || '').includes('/')).slice().sort((a, b) => (a.name || '').localeCompare(b.name || '')).map(p => <option key={p.id} value={p.name} />)}
           </datalist>
 
+          {/* ─── HOME — the member's dashboard ─────────────────────────────── */}
+          {activeTab === 'home' && (
+            <HomeDashboard
+              ready={loaded && authSettled}
+              account={homeAccount}
+              me={homeMeView}
+              onSignIn={(at) => setHomeAuth(at || 'signin')}
+              onSignOut={() => { if (window.auth && window.auth.signOut) window.auth.signOut().catch(() => {}); }}
+              onSavePhoto={(v) => window.auth.savePhoto(v)}
+              profile={auth.profile}
+              handicapOptions={HANDICAP_OPTIONS}
+              onSaveProfile={(p) => window.auth.saveProfile(p)}
+              onChangePassword={(pw) => window.auth.changePassword(pw)}
+              onResetEmail={() => window.auth.sendPasswordReset(auth.user.email)}
+              onLinkProvider={(w) => window.auth.linkProvider(w)}
+              sessions={homeSessions}
+              fixtures={homeFixtures}
+              captain={homeCaptain}
+              quote={homeQuote}
+              book={homeBook}
+              people={homePeople}
+              sessionsFor={(who) => homeSessionsFor(homeWhoRec(who))}
+              undo={homeUndo}
+              manage={homeManage}
+              manageWaiting={!!manageReq && !homeSignedIn}
+              onManageAmend={manageAmend}
+              onManageCancel={manageCancel}
+              onManageClose={() => setManageReq(null)}
+              onOpenTerms={openTerms}
+              onOpenPrivacy={() => setPrivacyOpen(true)}
+              onDeleteAccount={deleteMyAccount}
+              signInMethods={auth.methods}
+              accountDeleted={accountDeleted && !homeSignedIn}
+              openChukkas={homeOpenChukkas}
+              openLessons={openLessonsNext}
+              myLessons={homeLessons}
+              onCancelLesson={homeCancelLesson}
+              onOpenLesson={homeOpenLesson}
+              push={{ state: pushStatus, toggle: togglePush, message: pushMessage }}
+              lessonButton={clubSessionById('instructional') ? 'Book a lesson or instructional chukka' : 'Book a lesson'}
+              tour={homeTour}
+              openFixtures={() => { setActiveTab('fixtures'); window.scrollTo(0, 0); }}
+              openFixture={homeOpenFixture}
+              openLive={() => setActiveTab('live')}
+              goCaptain={homeGoCaptain}
+              directions={homeDirections}
+            />
+          )}
+
           {/* ─── MORE — the captain area, and the way into it ───────────────
               Everything a captain runs is one tap from here rather than four
               tabs crowding the member ones. Gated on captainMode, which with
@@ -6528,7 +8168,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
             <div className="reveal" style={{ maxWidth: '460px', margin: '0 auto' }}>
               {captainMode ? (
                 <>
-                  <div className="label-eyebrow" style={{ fontSize: '11px', marginBottom: '12px' }}>Captain area</div>
+                  <div className="label-eyebrow" style={{ fontSize: '11px', marginBottom: '12px' }}>{signInBuild ? 'Admin area' : 'Captain area'}</div>
                   {[
                     { id: 'lessons', icon: '🎓', label: 'Lessons',  blurb: 'Coaching slots and who is booked in', go: () => setActiveTab('lessons') },
                     { id: 'players', icon: '👥', label: 'Players',  blurb: 'The player database and handicaps', go: () => { setPlayersView('players'); setActiveTab('players'); } },
@@ -6553,6 +8193,33 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                     Subsidies and Admins sit inside Players.
                   </div>
                 </>
+              ) : signInBuild ? (
+                // Sign-in live: the club is run by its admins, signed in; the
+                // captain PIN only unlocks live scoring.
+                <div style={{ textAlign: 'center', padding: '16px 0' }}>
+                  <div style={{ fontSize: '14px', color: 'var(--muted)', marginBottom: '16px', lineHeight: 1.6 }}>
+                    {auth.user
+                      ? <>You&rsquo;re signed in as <strong style={{ color: 'var(--ink)' }}>{auth.user.email || 'an account with no email'}</strong>, which isn&rsquo;t an admin. The admin area &mdash; players, the draw, teams, payments and the lessons diary &mdash; is for the club&rsquo;s admins: sign in with your admin email, or ask an admin to add this one in Players &rarr; Admins.</>
+                      : <>Running the club? Sign in with your admin account for players, the draw, teams, payments and the lessons diary.</>}
+                  </div>
+                  {!auth.user && (
+                    <button onClick={() => { setActiveTab('home'); setHomeAuth('signin'); }} style={{
+                      background: 'var(--burgundy)', border: '1px solid var(--burgundy)', color: 'var(--cream)',
+                      borderRadius: '6px', padding: '11px 20px', fontSize: '12px', fontWeight: 600,
+                      cursor: 'pointer', letterSpacing: '0.5px', fontFamily: 'inherit', marginBottom: '18px',
+                    }}>Sign in</button>
+                  )}
+                  <div style={{ fontSize: '12px', color: 'var(--muted)', lineHeight: 1.6, borderTop: '1px solid var(--line)', paddingTop: '14px' }}>
+                    {canScore ? 'Live scoring is unlocked on this device.' : 'Scoring a match? The captain PIN unlocks live scoring.'}
+                  </div>
+                  {!canScore && (
+                    <button onClick={() => setPinModalOpen(true)} style={{
+                      background: 'none', border: '1px solid var(--burgundy)', color: 'var(--burgundy)',
+                      borderRadius: '6px', padding: '9px 18px', fontSize: '12px', fontWeight: 600, marginTop: '10px',
+                      cursor: 'pointer', letterSpacing: '0.5px', fontFamily: 'inherit',
+                    }}>Enter scoring PIN</button>
+                  )}
+                </div>
               ) : (
                 <div style={{ textAlign: 'center', padding: '16px 0' }}>
                   <div style={{ fontSize: '14px', color: 'var(--muted)', marginBottom: '16px', lineHeight: 1.6 }}>
@@ -6575,7 +8242,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
             <button onClick={() => setActiveTab('more')} style={{
               background: 'transparent', border: 0, color: 'var(--muted)', fontSize: '12px',
               cursor: 'pointer', fontFamily: 'inherit', padding: '0 0 12px', letterSpacing: '0.5px',
-            }}>‹ Captain area</button>
+            }}>‹ {signInBuild ? 'Admin area' : 'Captain area'}</button>
           )}
 
           {/* ─── CHUKKAS TAB — day menu + the selected day's booking page ─── */}
@@ -6583,14 +8250,14 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
             <div className="reveal">
               {/* Day menu: pick which chukka day to view/book */}
               <div className="day-menu">
-                {DAY_KEYS.map(dk => {
+                {CHUKKA_TAB_DAYS.map(dk => {
                   const cfg = DAY_CONFIG[dk];
                   return (
                     <button
                       key={dk}
                       type="button"
                       className={`day-menu-btn ${activeDay === dk ? 'active' : ''}`}
-                      onClick={() => setActiveDay(dk)}
+                      onClick={() => openDay(dk)}
                       aria-pressed={activeDay === dk}
                     >
                       <span className="day-menu-day">{cfg.fullLabel}</span>
@@ -6717,6 +8384,14 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                       title="Where the grounds are"
                       style={{ background: 'transparent', border: '1px solid var(--line)', borderRadius: '4px', padding: '5px 9px', fontSize: '12px', cursor: 'pointer', color: 'var(--muted)' }}
                     >📍 Locations</button>
+                  </div>
+                )}
+                {captainMode && isArenaDay() && (
+                  <div style={{ margin: '10px 0 0' }}>
+                    <ArenaRollPicker roll={arenaRolls[activeDay] || ARENA_ROLL_DEFAULT} onChange={(r) => applyArenaRoll(r)} />
+                    <div style={{ fontSize: '11px', color: 'var(--muted)', textAlign: 'center', marginTop: '6px', lineHeight: 1.4 }}>
+                      On the arena the draw uses each player's arena handicap where their record has one.
+                    </div>
                   </div>
                 )}
                 {captainMode && pinEditor && (
@@ -7155,7 +8830,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                       aria-label="Earliest chukka you can play"
                     >
                       {(captainMode ? [0,1,2,3,4,5,6,7] : [0,1,2,3]).map(i => {
-                        const t = fmtTime(throwInMin + i * CHUKKA_INTERVAL_MIN);
+                        const t = chukkaTime(i, throwInMin, rollFor());
                         return (
                           <option key={t} value={t}>
                             {t}{i === 0 ? ' (throw-in)' : ''}
@@ -7178,7 +8853,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                     >
                       <option value="">Stay until the end</option>
                       {(captainMode ? [0,1,2,3,4,5,6,7] : [4,5,6,7]).map(i => {
-                        const t = fmtTime(throwInMin + i * CHUKKA_INTERVAL_MIN);
+                        const t = chukkaTime(i, throwInMin, rollFor());
                         return (
                           <option key={t} value={t}>
                             {t}
@@ -7219,11 +8894,11 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                     <div>
                       <span style={{ fontWeight: 600 }}>Hire a pony</span>
                       {/* On an instructional day the pony is inside the session
-                          price, so the tick tells the yard what to have ready
-                          rather than changing the price. */}
+                          price; on your own pony the session is the card's
+                          own-pony price. */}
                       <span style={{ color: 'var(--muted)', marginLeft: '6px', fontSize: '12px' }}>
                         {activeDayConfig.instructional
-                          ? 'Included in the session price. Leave unticked if you bring your own.'
+                          ? 'Included in the session price. Leave unticked if you bring your own (own-pony price).'
                           : 'Adds pony hire to your cost. Leave unticked if you bring your own.'}
                       </span>
                     </div>
@@ -7240,7 +8915,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                         {bd.freeToRoster
                           ? `No charge for ${c} chukka${c === 1 ? '' : 's'}${ponyHire ? '' : ' (own pony)'} — you'll be added to the roster.`
                           : bd.instructional
-                            ? <>Estimated cost: <strong>£{fmtMoney(bd.total)}</strong> for the instructional session — one price, pony included. Payable by card once online payment is live — nothing is taken now.</>
+                            ? <>Estimated cost: <strong>£{fmtMoney(bd.total)}</strong> for the instructional session — one price, {bd.ownPony ? 'own pony' : 'pony included'}. Payable by card once online payment is live — nothing is taken now.</>
                             : <>Estimated cost: <strong>£{fmtMoney(bd.total)}</strong> for {c} chukka{c === 1 ? '' : 's'} ({ponyHire ? 'with pony hire' : 'no pony hire'}). Payable by card once online payment is live — nothing is taken now.</>}
                         {!rec && <span style={{ color: 'var(--muted)' }}> (estimate assumes non-member rates)</span>}
                       </div>
@@ -7409,7 +9084,19 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                               >▼</button>
                             </div>
                           )}
-                          <div className="handicap-badge">{fmtH(p.handicap)}</div>
+                          {captainMode ? (
+                            <select
+                              className="handicap-badge handicap-pick"
+                              value={String(groundHandicap(p) ?? '')}
+                              onChange={e => setEntryHandicap(p.id, e.target.value)}
+                              title={isArenaDay() ? 'Arena handicap — a change here updates the player’s arena handicap' : 'Handicap — a change here updates the player’s grass handicap'}
+                              aria-label={`${p.name}’s ${isArenaDay() ? 'arena ' : ''}handicap`}
+                            >
+                              {HANDICAP_OPTIONS.map(h => <option key={h} value={String(h)}>{fmtH(h)}</option>)}
+                            </select>
+                          ) : (
+                            <div className="handicap-badge" title={isArenaDay() ? 'Arena handicap' : undefined}>{fmtH(groundHandicap(p))}</div>
+                          )}
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <div style={{ fontWeight: 500, fontSize: '16px', wordBreak: 'break-word' }}>{p.name}</div>
                             <div style={{ fontSize: '12px', color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
@@ -7532,7 +9219,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                                 onChange={(e) => updateAvail(p.id, 'availableFrom', e.target.value)}
                               >
                                 {[0, 1, 2, 3, 4, 5, 6, 7].map(j => {
-                                  const t = fmtTime(throwInMin + j * CHUKKA_INTERVAL_MIN);
+                                  const t = chukkaTime(j, throwInMin, rollFor());
                                   return <option key={t} value={t}>{t}{j === 0 ? ' (throw-in)' : ''}</option>;
                                 })}
                               </select>
@@ -7547,7 +9234,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                               >
                                 <option value="">Until the end</option>
                                 {[0, 1, 2, 3, 4, 5, 6, 7].map(j => {
-                                  const t = fmtTime(throwInMin + j * CHUKKA_INTERVAL_MIN);
+                                  const t = chukkaTime(j, throwInMin, rollFor());
                                   return <option key={t} value={t}>{t}</option>;
                                 })}
                               </select>
@@ -7567,6 +9254,24 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                       <button className="btn-primary" onClick={generate} disabled={players.length < 4} style={{ marginTop: '16px' }}>
                         {players.length < 4 ? 'Need 4+ Players' : 'Draw Schedule & Teams'}
                       </button>
+                      {!schedule && (
+                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', marginTop: '10px', fontSize: '12px', color: 'var(--muted)' }}>
+                          <span>or build it by hand:</span>
+                          <select
+                            value={manualCount || String(suggestedChukkas())}
+                            onChange={(e) => setManualCount(e.target.value)}
+                            aria-label="How many chukkas"
+                            style={{ padding: '6px 8px', border: '1px solid var(--line)', borderRadius: '4px', fontSize: '12px', fontFamily: 'inherit', background: '#fff', color: 'var(--ink)' }}
+                          >
+                            {Array.from({ length: 12 }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n} chukka{n === 1 ? '' : 's'}</option>)}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => startManualDraw(manualCount || suggestedChukkas())}
+                            style={{ background: 'transparent', border: '1px solid var(--line)', borderRadius: '4px', padding: '6px 12px', fontSize: '12px', cursor: 'pointer', color: 'var(--ink)' }}
+                          >Start an empty draw</button>
+                        </div>
+                      )}
 
                   <button
                     onClick={clearAll}
@@ -7725,7 +9430,8 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                     <div style={{ fontSize: '13px', color: 'var(--muted)' }}>
                       <span className="display-italic">{schedule.numChukkas} chukkas</span>
                       {' · '}
-                      {chukkaTime(0, throwInMin)} — {chukkaTime(schedule.numChukkas - 1, throwInMin)}
+                      {schedule.chukkas[0]?.time || chukkaTime(0, throwInMin)} — {schedule.chukkas[schedule.numChukkas - 1]?.time || chukkaTime(schedule.numChukkas - 1, throwInMin)}
+                      {rollsInDraw(schedule.roll, schedule.numChukkas, throwInMin).length ? <>{' · '}arena roll after chukka {rollsInDraw(schedule.roll, schedule.numChukkas, throwInMin).map(r => r.after).join(' & ')}</> : null}
                       {' · '}
                       {schedule.totalSlots} player-slots
                       {ground ? <>{' · '}{ground}<GroundPin name={ground} /></> : null}
@@ -7823,8 +9529,16 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                     const playerIdsInChukka = new Set([...ck.teamA, ...ck.teamB].map(p => p.id));
                     const availableToAdd = players.filter(p => !playerIdsInChukka.has(p.id));
 
+                    const rollHere = rollsInDraw(schedule.roll, schedule.numChukkas, throwInMin).find(r => r.after === ck.number - 1);
                     return (
-                      <div key={ck.idx} className={`chukka-card anim-in ${ck.isEarly ? 'early' : 'late'}`} style={{ animationDelay: `${idx * 0.06}s` }}>
+                      <React.Fragment key={ck.idx}>
+                      {rollHere && (
+                        <div className="arena-roll-row" role="note">
+                          <span>Arena roll</span>
+                          <span>{rollHere.from}–{rollHere.to} · {rollHere.mins} min</span>
+                        </div>
+                      )}
+                      <div className={`chukka-card anim-in ${ck.isEarly ? 'early' : 'late'}`} style={{ animationDelay: `${idx * 0.06}s` }}>
                         <div className="chukka-head">
                           <div>
                             <div className="chukka-num">Chukka {ck.number}</div>
@@ -7914,43 +9628,64 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                           </div>
                         )}
                       </div>
+                      </React.Fragment>
                     );
                   })}
 
                   {scheduleView === 'table' && (() => {
                     const dateStr = getDateStr();
-                    const sortedPlayers = [...players].sort((a, b) => b.handicap - a.handicap);
+                    const sortedPlayers = withGroundHandicaps(players).sort((a, b) => b.handicap - a.handicap);
+                    const cols = drawColumns();
                     return (
                       <div className="captain-table-wrap">
                         <table className="captain-table">
                           <thead>
                             <tr>
                               <th colSpan={3} className="date-cell">{dateStr}</th>
-                              {schedule.chukkas.map(ck => (
-                                <th key={ck.idx} className="time-header">{ck.time}</th>
+                              {cols.map((c, k) => (
+                                <th key={k} className={c.roll ? 'time-header roll-header' : 'time-header'}>{c.roll ? c.roll.from : c.ck.time}</th>
                               ))}
                             </tr>
                             <tr>
                               <th className="col-header">Name</th>
                               <th className="col-header">HCP</th>
                               <th className="col-header">C</th>
-                              {schedule.chukkas.map(ck => (
-                                <th key={ck.idx} className="chukka-header">Chukka {ck.number}</th>
-                              ))}
+                              {cols.map((c, k) => (c.roll
+                                // The roll: one column, its time at the head, no play in it.
+                                ? <th key={k} className="roll-cell roll-top" />
+                                : <th key={k} className="chukka-header">Chukka {c.ck.number}</th>))}
                             </tr>
                           </thead>
                           <tbody>
-                            {sortedPlayers.map(p => (
+                            {sortedPlayers.map((p, row) => (
                               <tr key={p.id}>
                                 <td className="name-cell">{p.name}</td>
                                 <td>{fmtH(p.handicap)}</td>
                                 <td>{p.chukkas}</td>
-                                {schedule.chukkas.map(ck => {
+                                {cols.map((c, k) => {
+                                  if (c.roll) {
+                                    return row === 0
+                                      ? <td key={k} rowSpan={sortedPlayers.length} className="roll-cell" aria-label={`Arena roll ${c.roll.from} to ${c.roll.to}`}><span>Roll</span></td>
+                                      : null;
+                                  }
+                                  const { ck } = c;
                                   const inA = ck.teamA.find(x => x.id === p.id);
                                   const inB = ck.teamB.find(x => x.id === p.id);
                                   const cls = inA ? 'blue-cell' : inB ? 'white-cell' : 'empty-cell';
-                                  return (
-                                    <td key={ck.idx} className={cls}>
+                                  // A captain taps any cell to put the rider on Blue or White
+                                  // for that chukka, or take them out — the desktop grid's job,
+                                  // done here with a picker so it works on a phone.
+                                  const picked = cellPick && cellPick.idx === c.i && cellPick.playerId === p.id;
+                                  return captainMode ? (
+                                    <td key={k} className={`${cls} cell-tap${picked ? ' cell-picked' : ''}`}
+                                      role="button" tabIndex={0}
+                                      aria-label={`${p.name}, chukka ${ck.number}: ${inA ? 'Blue' : inB ? 'White' : 'not playing'}. Change`}
+                                      onClick={() => setCellPick({ idx: c.i, playerId: p.id })}
+                                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setCellPick({ idx: c.i, playerId: p.id }); } }}>
+                                      {inA ? 'B' : inB ? 'W' : ''}
+                                    </td>
+                                  ) : (
+                                    <td key={k} className={cls}>
                                       {inA ? 'B' : inB ? 'W' : ''}
                                     </td>
                                   );
@@ -7961,16 +9696,16 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                           <tfoot>
                             <tr>
                               <td colSpan={3} style={{ fontSize: '10px', color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.8px', padding: '6px 8px', textAlign: 'right', borderTop: '2px solid var(--line)' }}>Players</td>
-                              {schedule.chukkas.map(ck => (
-                                <td key={ck.idx} style={{ textAlign: 'center', fontWeight: 600, fontSize: '12px', color: 'var(--ink)', padding: '6px 4px', borderTop: '2px solid var(--line)', whiteSpace: 'nowrap' }}>
-                                  {ck.teamA.length} <span style={{ color: 'var(--muted)', fontWeight: 400 }}>vs</span> {ck.teamB.length}
+                              {cols.map((c, k) => (c.roll ? <td key={k} className="roll-cell roll-bottom" /> : (
+                                <td key={k} style={{ textAlign: 'center', fontWeight: 600, fontSize: '12px', color: 'var(--ink)', padding: '6px 4px', borderTop: '2px solid var(--line)', whiteSpace: 'nowrap' }}>
+                                  {c.ck.teamA.length} <span style={{ color: 'var(--muted)', fontWeight: 400 }}>vs</span> {c.ck.teamB.length}
                                 </td>
-                              ))}
+                              )))}
                             </tr>
                           </tfoot>
                         </table>
                         <div style={{ fontSize: '11px', color: 'var(--muted)', textAlign: 'center', marginTop: '4px', paddingBottom: '8px' }} className="display-italic">
-                          B = Blue · W = White · Scroll sideways to see all chukkas
+                          B = Blue · W = White · Scroll sideways to see all chukkas{captainMode ? ' · Tap a square to change it' : ''}
                         </div>
                       </div>
                     );
@@ -8006,8 +9741,12 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                             : 'Only you can see this draw. Publish it when you’re ready — redrawing hides it again.'}
                         </div>
                       </div>
+                      <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
+                        <button className="btn-secondary" onClick={addChukkaToDraw} disabled={schedule.numChukkas >= 12} style={{ flex: 1 }}>+ Add a chukka</button>
+                        <button className="btn-secondary" onClick={removeLastChukka} disabled={schedule.numChukkas <= 1} style={{ flex: 1 }}>Remove chukka {schedule.numChukkas}</button>
+                      </div>
                       <button className="btn-secondary" onClick={generate} style={{ width: '100%', marginTop: '12px' }}>
-                        Redraw schedule
+                        {schedule.manual ? 'Replace with an automatic draw' : 'Redraw schedule'}
                       </button>
                       <button onClick={clearDraw} style={{ width: '100%', marginTop: '8px', background: 'none', border: 'none', color: 'var(--danger)', fontSize: '13px', fontWeight: 600, cursor: 'pointer', padding: '6px' }}>
                         Clear draw
@@ -8145,13 +9884,25 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                 </div>
               )}
 
-              {fixtureMonths.map(({ key: monthKey, month, year, list: monthFixtures, seasonHead }) => {
+              {fixtureMonths.length === 0 && (
+                <div style={{ textAlign: 'center', color: 'var(--muted)', fontSize: '13px', margin: '28px 0' }}>No fixtures coming up yet.</div>
+              )}
+              {fixtureMonths.map(({ key: monthKey, month, year, list: monthFixtures, seasonHead, archiveToggle, seasons, fixtures: archivedCount }) => {
+                if (archiveToggle) return (
+                  <div key={monthKey} style={{ textAlign: 'center', margin: '34px 0 6px' }}>
+                    <button type="button" onClick={() => setShowFixtureArchive(v => !v)} aria-expanded={showFixtureArchive}
+                      style={{ background: 'transparent', border: '1px solid var(--line)', color: 'var(--muted)', padding: '10px 16px', borderRadius: '999px', fontSize: '12px', letterSpacing: '0.5px', cursor: 'pointer', fontFamily: 'inherit' }}>
+                      {showFixtureArchive ? 'Hide previous seasons ▴' : `Previous seasons · ${seasons} season${seasons === 1 ? '' : 's'}, ${archivedCount} fixture${archivedCount === 1 ? '' : 's'} ▾`}
+                    </button>
+                    <div style={{ fontSize: '11px', color: 'var(--muted)', marginTop: '6px' }}>Archived — only admins see these.</div>
+                  </div>
+                );
                 if (monthFixtures.length === 0) return null;
                 return (
                   <div key={monthKey}>
                     {seasonHead && (
                       <div style={{ textAlign: 'center', margin: '26px 0 2px' }}>
-                        <div className="label-eyebrow" style={{ fontSize: '10px' }}>{seasonHead.ended ? 'Finished' : seasonHead.current ? 'This season' : 'Coming up'}</div>
+                        <div className="label-eyebrow" style={{ fontSize: '10px' }}>{seasonHead.ended ? 'Archived' : seasonHead.current ? 'This season' : 'Coming up'}</div>
                         <h3 className="display" style={{ margin: '2px 0 0', fontSize: '22px' }}>{seasonHead.label}</h3>
                       </div>
                     )}
@@ -8177,7 +9928,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                             <div className="fixture-date">{fx.date}</div>
                             <div style={{ flex: 1, minWidth: 0 }}>
                               <div className="fixture-name">{fx.name}</div>
-                              {(fx.level || fx.event) && <div className="fixture-level">{fx.event && <span style={{ display: 'inline-block', fontSize: '9px', fontWeight: 700, letterSpacing: '0.8px', textTransform: 'uppercase', color: 'var(--cream)', background: 'var(--burgundy)', padding: '1px 6px', borderRadius: '3px', marginRight: fx.level ? '6px' : 0, verticalAlign: '1px' }}>Event</span>}{fx.level}</div>}
+                              {(fx.level || fx.military || fx.event) && <div className="fixture-level">{fx.event && <span style={{ display: 'inline-block', fontSize: '9px', fontWeight: 700, letterSpacing: '0.8px', textTransform: 'uppercase', color: 'var(--cream)', background: 'var(--burgundy)', padding: '1px 6px', borderRadius: '3px', marginRight: (fx.level || fx.military) ? '6px' : 0, verticalAlign: '1px' }}>Event</span>}{fx.military && <span style={{ display: 'inline-block', fontSize: '9px', fontWeight: 700, letterSpacing: '0.8px', textTransform: 'uppercase', color: 'var(--cream)', background: 'var(--gold)', padding: '1px 6px', borderRadius: '3px', marginRight: fx.level ? '6px' : 0, verticalAlign: '1px' }}>Military</span>}{fx.level}</div>}
                             </div>
                             <div className="fixture-meta">
                               {teamsHere.length > 0 ? (
@@ -8722,7 +10473,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                                                           </div>
                                                           {(team.players || []).map((pl, pi) => (
                                                             <div key={pi} style={{ display: 'flex', gap: '2px', marginBottom: '2px' }}>
-                                                              <input className="input-field" list="playerdb-names" placeholder="Name" value={pl.name || ''} onChange={e => { const v = e.target.value; const rec = !v.includes('/') ? playerDb.find(x => (x.name || '').trim().toLowerCase() === v.trim().toLowerCase()) : null; updTeam(di, mi, tk, t => ({...t, players: t.players.map((p,i) => i===pi ? {...p, name: v, ...(rec && rec.handicap != null ? { handicap: rec.handicap } : {})} : p)})); }} style={{ flex: 1, minWidth: 0, padding: '4px 6px', fontSize: '12px' }} />
+                                                              <input className="input-field" list="playerdb-names" placeholder="Name" value={pl.name || ''} onChange={e => { const v = e.target.value; const rec = !v.includes('/') ? playerDb.find(x => (x.name || '').trim().toLowerCase() === v.trim().toLowerCase()) : null; updTeam(di, mi, tk, t => ({...t, players: t.players.map((p,i) => i===pi ? {...p, name: v, ...(rec && recordHandicapOn(rec, fixtureOnArena(fx)) !== null ? { handicap: recordHandicapOn(rec, fixtureOnArena(fx)) } : {})} : p)})); }} style={{ flex: 1, minWidth: 0, padding: '4px 6px', fontSize: '12px' }} />
                                                               <input className="input-field" placeholder="HCP" type="number" value={pl.handicap !== null && pl.handicap !== undefined ? pl.handicap : ''} onChange={e => updTeam(di, mi, tk, t => ({...t, players: t.players.map((p,i) => i===pi ? {...p, handicap: e.target.value === '' ? null : parseInt(e.target.value, 10)} : p)}))} style={{ width: '28px', padding: '4px 1px', fontSize: '10px', textAlign: 'center' }} />
                                                               <input className="input-field" placeholder="G" type="number" step="0.5" value={pl.goals !== null && pl.goals !== undefined ? pl.goals : ''} onChange={e => updTeam(di, mi, tk, t => ({...t, players: t.players.map((p,i) => i===pi ? {...p, goals: e.target.value === '' ? null : parseFloat(e.target.value, 10)} : p)}))} style={{ width: '28px', padding: '4px 1px', fontSize: '10px', textAlign: 'center' }} />
                                                               <button onClick={() => updTeam(di, mi, tk, t => ({...t, players: t.players.filter((_,i) => i!==pi)}))} style={{ background: 'none', border: 'none', color: 'var(--danger)', fontSize: '13px', cursor: 'pointer', lineHeight: 1, padding: '0 1px' }}>×</button>
@@ -8808,7 +10559,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                                             {fxDays.length > 1 && <span className="squad-day">Both days</span>}
                                             {squad.length === 0
                                               ? <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Squad TBC</span>
-                                              : squad.map((p, i) => <span key={i} className="squad-chip">{p.name}{p.handicap != null && <em>{fmtH(p.handicap)}</em>}</span>)}
+                                              : squad.map((p, i) => <span key={i} className="squad-chip">{p.name}{p.reserve ? ' (reserve)' : p.half ? ' (½ seat)' : ''}{p.handicap != null && <em>{fmtH(p.handicap)}</em>}</span>)}
                                           </div>
                                         );
                                       }
@@ -8817,10 +10568,15 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                                           <span className="squad-day">{d.label}</span>
                                           {(s.days[d.key] || []).length === 0
                                             ? <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Squad TBC</span>
-                                            : (s.days[d.key] || []).map((p, i) => <span key={i} className="squad-chip">{p.name}{p.handicap != null && <em>{fmtH(p.handicap)}</em>}</span>)}
+                                            : (s.days[d.key] || []).map((p, i) => <span key={i} className="squad-chip">{p.name}{p.reserve ? ' (reserve)' : p.half ? ' (½ seat)' : ''}{p.handicap != null && <em>{fmtH(p.handicap)}</em>}</span>)}
                                         </div>
                                       ));
                                     })()}
+                                    {captainMode && s.fee && (
+                                      <div style={{ fontSize: '11px', color: 'var(--muted)', marginTop: '6px' }}>
+                                        Entry £{fmtMoney(s.fee.total)}{s.fee.military ? ' · military rate' : ` · ${s.fee.shares.filter(x => x.member).length} member${s.fee.shares.filter(x => x.member).length === 1 ? '' : 's'}, ${s.fee.shares.filter(x => !x.member).length} non-member${s.fee.shares.filter(x => !x.member).length === 1 ? '' : 's'}`}{s.bookedBy ? ` · entered by ${s.bookedBy}` : ''}
+                                      </div>
+                                    )}
                                     {captainMode && s.contact && (
                                       <div style={{ fontSize: '11px', color: 'var(--muted)', marginTop: '6px' }}>
                                         Captain: {s.contact}
@@ -8831,30 +10587,45 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                                 ))}
 
                                 {!isPast && !isTournamentActive(fx) && (showTeamForm ? (
+                                  (() => {
+                                    const fee = priceTeamEntry(fx, pricingSquad(fx));
+                                    const money = (v) => `£${fmtMoney(v)}`;
+                                    const sec = { fontSize: '10px', margin: '6px 0 6px' };
+                                    return (
                                   <div className="register-form" style={{ marginTop: '12px' }}>
-                                    <div className="label-eyebrow" style={{ fontSize: '10px', marginBottom: '10px' }}>Enter a team</div>
+                                    <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
+                                      <div className="display" style={{ fontSize: '19px', flex: 1, minWidth: 0 }}>Enter a team</div>
+                                      {fx.military && <span style={{ fontSize: '9px', fontWeight: 700, letterSpacing: '0.8px', textTransform: 'uppercase', color: 'var(--cream)', background: 'var(--gold)', padding: '2px 7px', borderRadius: '3px' }}>Military</span>}
+                                    </div>
+                                    <div style={{ fontSize: '12px', color: 'var(--muted)', marginBottom: '12px' }}>{fx.name} · {fx.date} · {fee.len === 2 ? '2 days' : '1 day'}</div>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                                      <input
-                                        className="input-field"
-                                        list="known-team-names"
-                                        type="text"
-                                        placeholder="Team name"
-                                        value={tName}
-                                        onChange={(e) => onTeamNameChange(fx, e.target.value)}
-                                        style={{ padding: '12px 14px', fontSize: '15px' }}
-                                      />
+                                      <div className="label-eyebrow" style={sec}>Team</div>
+                                      <div style={{ display: 'flex', gap: '8px' }}>
+                                        <input
+                                          className="input-field"
+                                          list="known-team-names"
+                                          type="text"
+                                          aria-label="Team name"
+                                          placeholder="Team name"
+                                          value={tName}
+                                          onChange={(e) => onTeamNameChange(fx, e.target.value)}
+                                          style={{ flex: 1, minWidth: 0, padding: '12px 14px', fontSize: '15px' }}
+                                        />
+                                        <select
+                                          className="input-field select-field"
+                                          aria-label="Team handicap"
+                                          value={tHandicap}
+                                          onChange={(e) => setTHandicap(e.target.value)}
+                                          style={{ width: '96px', flexShrink: 0, padding: '12px 6px', fontSize: '14px' }}
+                                        >
+                                          <option value="">Hcp…</option>
+                                          {TEAM_HANDICAP_OPTIONS.map(h => <option key={h} value={h}>{fmtH(h)}</option>)}
+                                        </select>
+                                      </div>
                                       <datalist id="known-team-names">
                                         {Object.values(knownTeams()).map(t => <option key={t.name} value={t.name} />)}
                                       </datalist>
-                                      <select
-                                        className="input-field select-field"
-                                        value={tHandicap}
-                                        onChange={(e) => setTHandicap(e.target.value)}
-                                        style={{ padding: '12px 14px', fontSize: '15px' }}
-                                      >
-                                        <option value="">Team handicap (optional)…</option>
-                                        {TEAM_HANDICAP_OPTIONS.map(h => <option key={h} value={h}>{fmtH(h)}</option>)}
-                                      </select>
+                                      <div style={{ fontSize: '11px', color: 'var(--muted)', lineHeight: 1.45, marginTop: '-4px' }}>Start typing a team name to pull through its last squad.</div>
 
                                       {fxDays.length > 1 && (
                                         <div className="perday-toggle">
@@ -8864,69 +10635,141 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                                       )}
 
                                       {(tPerDay && fxDays.length > 1 ? fxDays : [fxDays[0]]).map(d => (
-                                        <div key={d.key} className="squad-editor">
-                                          <div className="squad-editor-head">
-                                            {tPerDay && fxDays.length > 1 ? d.label : (fxDays.length > 1 ? 'Squad — both days' : 'Squad')}
-                                          </div>
-                                          {(tSquads[d.key] || []).map((row, idx) => (
-                                            <div key={idx} className="squad-row">
+                                        <div key={d.key}>
+                                          <div className="label-eyebrow" style={sec}>{tPerDay && fxDays.length > 1 ? `Players · ${d.label}` : 'Players'}</div>
+                                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                          {(tSquads[d.key] || []).map((row, idx) => {
+                                            const member = row.member == null ? isClubMember(row.name) : !!row.member;
+                                            return (
+                                            <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '6px', paddingBottom: '8px', borderBottom: '1px solid var(--line)' }}>
                                               <input
                                                 className="input-field"
                                                 type="text"
-                                                list="playerdb-names"
+                                                autoComplete="off"
+                                                aria-label={`Player ${idx + 1}`}
                                                 placeholder={`Player ${idx + 1}`}
                                                 value={row.name}
-                                                onChange={(e) => { const v = e.target.value; setSquadPlayer(d.key, idx, 'name', v); const rec = playerDb.find(p => (p.name || '').toLowerCase() === v.trim().toLowerCase()); if (rec && rec.handicap != null) setSquadPlayer(d.key, idx, 'handicap', String(rec.handicap)); }}
-                                                style={{ flex: 1, minWidth: 0, padding: '10px 12px', fontSize: '14px' }}
+                                                onChange={(e) => { const v = e.target.value; const rec = playerDb.find(p => (p.name || '').trim().toLowerCase() === v.trim().toLowerCase()); if (rec) pickSquadPlayer(d.key, idx, { ...rec, name: v }, fx); else { setSquadPlayer(d.key, idx, 'name', v); setSquadPlayer(d.key, idx, 'member', null); } }}
+                                                style={{ width: '100%', boxSizing: 'border-box', padding: '10px 12px', fontSize: '15px' }}
                                               />
+                                              {(() => {
+                                                const hits = squadSuggestions(row.name, (tSquads[d.key] || []).filter((_, i) => i !== idx).map(x => x.name));
+                                                if (!hits.length) return null;
+                                                return (
+                                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }} role="listbox" aria-label="Matching players">
+                                                    {hits.map(h => (
+                                                      <button key={h.id} type="button" role="option" aria-selected="false" onClick={() => pickSquadPlayer(d.key, idx, h, fx)}
+                                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '6px 10px', borderRadius: '999px', border: '1px solid var(--line)', background: 'var(--cream-pale)', color: 'var(--ink)', fontSize: '12px', cursor: 'pointer', fontFamily: 'inherit' }}>
+                                                        <span>{h.military && h.rank ? `${h.rank} ` : ''}{h.name}</span>
+                                                        {h.handicap != null && h.handicap !== '' && <span style={{ color: 'var(--muted)' }}>{fmtH(Number(h.handicap))}</span>}
+                                                        <span style={{ fontSize: '10px', color: (h.membership || 'none') !== 'none' ? 'var(--burgundy)' : 'var(--muted)' }}>{(h.membership || 'none') !== 'none' ? 'Member' : 'Non-member'}</span>
+                                                      </button>
+                                                    ))}
+                                                  </div>
+                                                );
+                                              })()}
+                                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                               <select
                                                 className="input-field select-field"
+                                                aria-label={`Player ${idx + 1} handicap`}
                                                 value={row.handicap}
                                                 onChange={(e) => setSquadPlayer(d.key, idx, 'handicap', e.target.value)}
-                                                style={{ width: '70px', flexShrink: 0, padding: '10px 4px', fontSize: '14px' }}
+                                                style={{ width: '96px', flexShrink: 0, padding: '9px 6px', fontSize: '14px' }}
                                               >
-                                                <option value="">–</option>
+                                                <option value="">Hcp –</option>
                                                 {HANDICAP_OPTIONS.map(h => <option key={h} value={h}>{fmtH(h)}</option>)}
                                               </select>
-                                              {(tSquads[d.key] || []).length > 1 && (
-                                                <button type="button" className="remove-btn" onClick={() => removeSquadPlayer(d.key, idx)} aria-label="Remove player" style={{ fontSize: '18px', flexShrink: 0 }}>×</button>
+                                              {!fx.military && (
+                                                <button type="button" aria-pressed={member} title="Member or non-member — sets this player's share of the entry"
+                                                  onClick={() => setSquadPlayer(d.key, idx, 'member', !member)}
+                                                  style={{ flexShrink: 0, minWidth: '74px', padding: '9px 6px', borderRadius: '999px', fontSize: '11px', fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
+                                                    border: `1px solid ${member ? 'var(--burgundy)' : 'var(--line)'}`, background: member ? 'var(--burgundy)' : 'transparent', color: member ? 'var(--cream)' : 'var(--muted)' }}>
+                                                  {member ? 'Member' : 'Non-member'}
+                                                </button>
                                               )}
+                                              {(
+                                                <select className="input-field select-field" aria-label={`Player ${idx + 1} seat`} value={row.seat || (row.reserve ? 'reserve' : row.half ? 'half' : 'full')}
+                                                  onChange={(e) => setSquadPlayer(d.key, idx, 'seat', e.target.value)}
+                                                  style={{ width: '104px', flexShrink: 0, padding: '9px 6px', fontSize: '13px' }}
+                                                  title="Full seat, half a seat (shared), or reserve — the fee is split by seat">
+                                                  <option value="full">Full seat</option>
+                                                  <option value="half">Half seat</option>
+                                                  <option value="reserve">Reserve</option>
+                                                </select>
+                                              )}
+                                              <span style={{ flex: 1 }} />
+                                              {(tSquads[d.key] || []).length > 1 && (
+                                                <button type="button" className="remove-btn" onClick={() => removeSquadPlayer(d.key, idx)} aria-label={`Remove player ${idx + 1}`} style={{ fontSize: '18px', flexShrink: 0 }}>×</button>
+                                              )}
+                                              </div>
                                             </div>
-                                          ))}
-                                          <button type="button" className="add-player-btn" onClick={() => addSquadPlayer(d.key)}>＋ Add player</button>
+                                            );
+                                          })}
+                                          </div>
+                                          <button type="button" className="add-player-btn" onClick={() => addSquadPlayer(d.key)} style={{ marginTop: '8px' }}>＋ Add player</button>
                                         </div>
                                       ))}
 
-                                      <input
-                                        className="input-field"
-                                        type="text"
-                                        placeholder="Team captain name (optional)"
-                                        value={tContact}
-                                        onChange={(e) => setTContact(e.target.value)}
-                                        style={{ padding: '12px 14px', fontSize: '15px' }}
-                                      />
-                                      <input
-                                        className="input-field"
-                                        type="tel"
-                                        placeholder="Captain mobile (optional, captain only)"
-                                        value={tMobile}
-                                        onChange={(e) => setTMobile(e.target.value)}
-                                        style={{ padding: '12px 14px', fontSize: '15px' }}
-                                      />
-                                      <div style={{ fontSize: '11px', color: 'var(--muted)', lineHeight: 1.45, marginTop: '-2px' }}>
-                                        Start typing a team name to pull through last season's squad.{fxDays.length > 1 ? ' Choose “Different per day” if your Saturday and Sunday line-ups differ.' : ''}
+                                      <div className="label-eyebrow" style={sec}>Team captain</div>
+                                      <div style={{ display: 'flex', gap: '8px' }}>
+                                        <input
+                                          className="input-field"
+                                          type="text"
+                                          aria-label="Team captain"
+                                          placeholder="Name (optional)"
+                                          value={tContact}
+                                          onChange={(e) => setTContact(e.target.value)}
+                                          style={{ flex: 1, minWidth: 0, padding: '12px 14px', fontSize: '15px' }}
+                                        />
+                                        <input
+                                          className="input-field"
+                                          type="tel"
+                                          aria-label="Captain mobile"
+                                          placeholder="Mobile (optional)"
+                                          value={tMobile}
+                                          onChange={(e) => setTMobile(e.target.value)}
+                                          style={{ flex: 1, minWidth: 0, padding: '12px 14px', fontSize: '15px' }}
+                                        />
                                       </div>
+
+                                      <div className="label-eyebrow" style={sec}>Entry fee</div>
+                                      <div style={{ fontSize: '13px', padding: '12px 14px', background: 'var(--cream-pale)', border: '1px solid var(--line)', borderRadius: '6px', lineHeight: 1.5 }}>
+                                        {fee.military ? (
+                                          <div>Military tournament · {fee.len === 2 ? '2 days' : '1 day'}: <strong>{money(fee.total)}</strong> for the team, at the military rate whoever plays.</div>
+                                        ) : fee.shares.length === 0 ? (
+                                          <div style={{ color: 'var(--muted)' }}>Add the players to see the entry fee. A team of members pays {money(fee.memberFee)}, of non-members {money(fee.nonFee)} ({fee.len === 2 ? '2 days' : '1 day'}); a mixed team pays each player's share.</div>
+                                        ) : (
+                                          <>
+                                            {fee.shares.map((x, k) => (
+                                              <div key={k} style={{ display: 'flex', gap: '8px' }}>
+                                                <span style={{ flex: 1, minWidth: 0 }}>{x.name} <span style={{ color: 'var(--muted)' }}>· {x.member ? 'member' : 'non-member'}</span></span>
+                                                <span>{money(x.share)}</span>
+                                              </div>
+                                            ))}
+                                            <div style={{ display: 'flex', gap: '8px', borderTop: '1px solid var(--line)', marginTop: '6px', paddingTop: '6px', fontWeight: 700 }}>
+                                              <span style={{ flex: 1 }}>Entry fee</span><span>{money(fee.total)}</span>
+                                            </div>
+                                          </>
+                                        )}
+                                        <div style={{ fontSize: '11px', color: 'var(--muted)', marginTop: '6px' }}>
+                                          {fee.military ? '' : 'Each player carries a share of their own category’s team fee. '}You pay the whole entry and collect each player’s share from them. Payable by card once online payment is live — nothing is taken now.
+                                        </div>
+                                      </div>
+
                                       {tError && (
                                         <div style={{ fontSize: '12px', color: 'var(--danger)', padding: '8px 12px', background: '#fbf2f2', borderRadius: '4px', borderLeft: '3px solid var(--danger)' }}>
                                           {tError}
                                         </div>
                                       )}
                                       <div style={{ display: 'flex', gap: '8px' }}>
-                                        <button className="btn-primary" onClick={() => registerTeam(fx)} style={{ flex: 1, padding: '13px', fontSize: '12px' }}>Enter Team</button>
+                                        <button className="btn-primary" onClick={() => registerTeam(fx)} style={{ flex: 1, padding: '13px', fontSize: '12px' }}>{fee.total > 0 ? `Enter team — ${money(fee.total)}` : 'Enter team'}</button>
                                         <button onClick={() => setShowTeamForm(false)} style={{ background: 'transparent', border: '1px solid var(--line)', color: 'var(--muted)', padding: '13px 16px', borderRadius: '4px', fontSize: '12px', cursor: 'pointer' }}>Cancel</button>
                                       </div>
+                                      <TermsLine onOpen={openTerms} style={{ fontSize: '11px', color: 'var(--muted)', textAlign: 'center' }} />
                                     </div>
                                   </div>
+                                    );
+                                  })()
                                 ) : (
                                   <button className="enter-team-btn" onClick={() => { resetTeamForm(fx); setShowTeamForm(true); }}>
                                     ＋ Enter a team for this fixture
@@ -9145,8 +10988,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
               <div style={{ marginBottom: '16px' }} />
               {(
                 (() => {
-                  // Members only get published draws here; captains see everything.
-                  const fixtureDetails = visibleFixtureDetails;
+                  // Members only get published draws here; captains see every draw.
+                  // Either way, only this season's (liveFixtureDetails).
+                  const fixtureDetails = liveFixtureDetails;
                   const liveFixtureIds = Object.keys(fixtureDetails).filter(fid => (fixtureDetails[fid].days || []).some(d => (d.matches || []).length > 0));
                   const fixtureName = (fid) => { const f = fixtures.find(x => x.id === fid); return f ? f.name : fid; };
                   const curFd = liveFixtureId ? fixtureDetails[liveFixtureId] : null;
@@ -9159,7 +11003,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '16px' }}>
                         <select value={liveDate || ''} onChange={e => { setLiveDate(e.target.value || null); setLiveFixtureId(null); setLiveDayId(null); setLiveMatchId(null); }} style={{ flex: 1, minWidth: '160px', padding: '8px', fontSize: '13px' }}>
                           <option value="">Select date…</option>
-                          {Array.from(new Set(Object.keys(fixtureDetails).flatMap(fid => (fixtureDetails[fid] && fixtureDetails[fid].days || []).map(d => d.dateLabel).filter(Boolean)))).sort((a, b) => dayLabelTime(b) - dayLabelTime(a)).map(dl => <option key={dl} value={dl}>{dl}</option>)}
+                          {Array.from(new Set(Object.keys(fixtureDetails).flatMap(fid => (fixtureDetails[fid] && fixtureDetails[fid].days || []).map(d => d.dateLabel).filter(Boolean)))).sort((a, b) => liveDayTime(b) - liveDayTime(a)).map(dl => <option key={dl} value={dl}>{dl}</option>)}
                         </select>
                         <select value={liveFixtureId || ''} disabled={!liveDate} onChange={e => { const fid = e.target.value || null; setLiveFixtureId(fid); const fx = fid ? fixtureDetails[fid] : null; const day = fx ? (fx.days || []).find(d => d.dateLabel === liveDate) : null; setLiveDayId(day ? day.id : null); setLiveMatchId(null); }} style={{ flex: 1, minWidth: '180px', padding: '8px', fontSize: '13px' }}>
                           <option value="">Select tournament…</option>
@@ -9171,7 +11015,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                         </select>
                       </div>
                       {!curMatch ? (
-                        <div style={{ textAlign: 'center', color: '#999', fontSize: '13px', padding: '30px 0' }}>Select a tournament, day and match to begin live scoring.</div>
+                        <div style={{ textAlign: 'center', color: '#999', fontSize: '13px', padding: '30px 0' }}>{liveFixtureIds.length
+                          ? 'Select a tournament, day and match to begin live scoring.'
+                          : `No ${liveSeason.label} matches have been drawn yet. They appear here once a tournament\u2019s draw is made${captainMode ? '' : ' and published'}.`}</div>
                       ) : (() => {
                         // Colour precedence: what this match was set to, else what the squad
                         // wore last time, else the blue/white default.
@@ -9471,10 +11317,22 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     <input className="input-field" type="text" placeholder="Full name" value={playerEditor.name} onChange={e => setPlayerEditor({ ...playerEditor, name: e.target.value })} style={{ padding: '11px 13px', fontSize: '15px' }} />
                     <div style={{ display: 'flex', gap: '8px' }}>
-                      <select className="input-field select-field" value={playerEditor.handicap} onChange={e => setPlayerEditor({ ...playerEditor, handicap: e.target.value })} style={{ width: '120px', flexShrink: 0, padding: '11px 8px', fontSize: '14px' }}>
-                        <option value="">Handicap…</option>
-                        {HANDICAP_OPTIONS.map(h => <option key={h} value={h}>{h > 0 ? `+${h}` : h}</option>)}
-                      </select>
+                      <label style={{ flex: 1, minWidth: 0 }}>
+                        <span style={{ display: 'block', fontSize: '10px', letterSpacing: '1px', textTransform: 'uppercase', color: 'var(--muted)', marginBottom: '4px' }}>Grass handicap</span>
+                        <select className="input-field select-field" value={playerEditor.handicap} onChange={e => setPlayerEditor({ ...playerEditor, handicap: e.target.value })} style={{ width: '100%', padding: '11px 8px', fontSize: '14px' }}>
+                          <option value="">Handicap…</option>
+                          {HANDICAP_OPTIONS.map(h => <option key={h} value={h}>{h > 0 ? `+${h}` : h}</option>)}
+                        </select>
+                      </label>
+                      <label style={{ flex: 1, minWidth: 0 }}>
+                        <span style={{ display: 'block', fontSize: '10px', letterSpacing: '1px', textTransform: 'uppercase', color: 'var(--muted)', marginBottom: '4px' }}>Arena handicap</span>
+                        <select className="input-field select-field" value={playerEditor.arenaHandicap ?? ''} onChange={e => setPlayerEditor({ ...playerEditor, arenaHandicap: e.target.value })} style={{ width: '100%', padding: '11px 8px', fontSize: '14px' }}>
+                          <option value="">Same as grass</option>
+                          {HANDICAP_OPTIONS.map(h => <option key={h} value={h}>{h > 0 ? `+${h}` : h}</option>)}
+                        </select>
+                      </label>
+                    </div>
+                    <div style={{ display: 'flex', gap: '8px' }}>
                       <select className="input-field select-field" value={playerEditor.membership || 'none'} onChange={e => setPlayerEditor({ ...playerEditor, membership: e.target.value })} style={{ flex: 1, padding: '11px 8px', fontSize: '14px' }}>
                         {MEMBERSHIP_TYPES_2026.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
                       </select>
@@ -9547,11 +11405,35 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                     })()}
                     <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: 'var(--ink)', cursor: 'pointer' }}>
                       <input type="checkbox" checked={!!playerEditor.military} onChange={e => setPlayerEditor({ ...playerEditor, military: e.target.checked })} />
-                      Military (eligible for subsidies)
+                      Military (£{fmtMoney(RATES.milLessonDiscount)} off lessons, £{fmtMoney(RATES.milInstructionalDiscount)} off instructional chukkas, eligible for subsidies)
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: 'var(--ink)', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={!!playerEditor.noInstructional} onChange={e => setPlayerEditor({ ...playerEditor, noInstructional: e.target.checked })} />
+                      Not able to book instructional chukkas <span style={{ color: 'var(--muted)' }}>(handicap 1 and over is blocked anyway)</span>
                     </label>
                     {playerEditor.military && (
-                      <input className="input-field" type="text" placeholder="Regiment / unit (optional)" value={playerEditor.unit} onChange={e => setPlayerEditor({ ...playerEditor, unit: e.target.value })} style={{ padding: '11px 13px', fontSize: '14px' }} />
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        <input className="input-field" type="text" aria-label="Rank" placeholder="Rank (e.g. Capt)" value={playerEditor.rank || ''} onChange={e => setPlayerEditor({ ...playerEditor, rank: e.target.value })} style={{ width: '38%', minWidth: 0, padding: '11px 13px', fontSize: '14px' }} />
+                        <input className="input-field" type="text" aria-label="Regiment or unit" placeholder="Regiment / unit (optional)" value={playerEditor.unit} onChange={e => setPlayerEditor({ ...playerEditor, unit: e.target.value })} style={{ flex: 1, minWidth: 0, padding: '11px 13px', fontSize: '14px' }} />
+                      </div>
                     )}
+                    {/* From the club's membership database. */}
+                    <div style={{ border: '1px solid var(--line)', borderRadius: '6px', padding: '10px 12px', background: '#fff', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div style={{ fontSize: '11px', fontWeight: 700, letterSpacing: '0.5px', textTransform: 'uppercase', color: 'var(--muted)' }}>Club membership record</div>
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        <input className="input-field" type="text" aria-label="Member number" placeholder="Member no." value={playerEditor.memberNo == null ? '' : playerEditor.memberNo} onChange={e => setPlayerEditor({ ...playerEditor, memberNo: e.target.value })} style={{ width: '38%', minWidth: 0, padding: '9px 11px', fontSize: '14px' }} />
+                        <input className="input-field" type="text" aria-label="Membership category" placeholder="Category on the membership list" value={playerEditor.membershipCategory || ''} onChange={e => setPlayerEditor({ ...playerEditor, membershipCategory: e.target.value })} style={{ flex: 1, minWidth: 0, padding: '9px 11px', fontSize: '14px' }} />
+                      </div>
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        {[['hpa', 'HPA member'], ['arenaIncluded', 'Arena included']].map(([k, label]) => (
+                          <label key={k} style={{ flex: 1, fontSize: '12px', color: 'var(--muted)' }}>{label}
+                            <select className="input-field select-field" value={playerEditor[k] === true ? 'yes' : playerEditor[k] === false ? 'no' : ''} onChange={e => setPlayerEditor({ ...playerEditor, [k]: e.target.value === 'yes' ? true : e.target.value === 'no' ? false : null })} style={{ width: '100%', padding: '9px 8px', fontSize: '14px', marginTop: '4px' }}>
+                              <option value="">Not known</option><option value="yes">Yes</option><option value="no">No</option>
+                            </select>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
                     {playerEditor.military && (
                       <div style={{ border: '1px solid var(--line)', borderRadius: '6px', padding: '10px 12px', background: '#fff' }}>
                         <div style={{ fontSize: '11px', fontWeight: 700, letterSpacing: '0.5px', textTransform: 'uppercase', color: 'var(--muted)', marginBottom: '8px' }}>Subsidies</div>
@@ -9565,7 +11447,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                                 if (e.target.checked) cur.add(s.id); else cur.delete(s.id);
                                 setPlayerEditor({ ...playerEditor, subsidies: [...cur] });
                               }} />
-                              {s.name} <span style={{ color: 'var(--muted)' }}>(−£{fmtMoney(subsidyDiscount(s))}/lesson)</span>
+                              {s.name} <span style={{ color: 'var(--muted)' }}>({[subsidyDiscount(s) > 0 && `−£${fmtMoney(subsidyDiscount(s))}/lesson`, subsidyInstructional(s) > 0 && `−£${fmtMoney(subsidyInstructional(s))}/instructional`].filter(Boolean).join(', ')})</span>
                             </label>
                           ))
                         )}
@@ -9654,8 +11536,8 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                     {visiblePlayers.map(p => (
                       <div key={p.id} onClick={() => openEditPlayer(p)} style={{ border: '1px solid var(--line)', borderRadius: '6px', padding: '12px 14px', background: '#fff', cursor: 'pointer', opacity: p.active === false ? 0.55 : 1 }}>
                         <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
-                          <span style={{ fontWeight: 600, fontSize: '15px', color: 'var(--ink)' }}>{p.name}</span>
-                          {p.handicap != null && <span style={{ fontSize: '13px', color: 'var(--muted)' }}>({p.handicap > 0 ? `+${p.handicap}` : p.handicap})</span>}
+                          <span style={{ fontWeight: 600, fontSize: '15px', color: 'var(--ink)' }}>{p.military && p.rank ? <span style={{ fontWeight: 400, color: 'var(--muted)' }}>{p.rank} </span> : null}{p.name}</span>
+                          {p.handicap != null && <span style={{ fontSize: '13px', color: 'var(--muted)' }}>({p.handicap > 0 ? `+${p.handicap}` : p.handicap}{p.arenaHandicap != null && p.arenaHandicap !== '' ? ` · arena ${p.arenaHandicap > 0 ? `+${p.arenaHandicap}` : p.arenaHandicap}` : ''})</span>}
                           <span style={{ marginLeft: 'auto', display: 'flex', gap: '5px' }}>
                             {auth.enabled && isAdminEmail(p.email) && <span title="Admin — runs the club in the app" style={{ fontSize: '9px', fontWeight: 700, letterSpacing: '0.5px', color: 'var(--cream)', background: 'var(--burgundy)', padding: '2px 6px', borderRadius: '3px', textTransform: 'uppercase' }}>Admin</span>}
                             {p.team && <span title={`Team: ${p.team}`} style={{ fontSize: '9px', fontWeight: 700, letterSpacing: '0.5px', color: 'var(--burgundy)', border: '1px solid var(--burgundy)', padding: '2px 6px', borderRadius: '3px', maxWidth: '110px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.team}</span>}
@@ -9664,9 +11546,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                             {p.active === false && <span style={{ fontSize: '9px', fontWeight: 700, letterSpacing: '0.5px', color: 'var(--muted)', border: '1px solid var(--line)', padding: '2px 6px', borderRadius: '3px', textTransform: 'uppercase' }}>Inactive</span>}
                           </span>
                         </div>
-                        {(p.email || p.mobile || p.unit) && (
+                        {(p.email || p.mobile || p.unit || p.memberNo) && (
                           <div style={{ fontSize: '11px', color: 'var(--muted)', marginTop: '3px' }}>
-                            {[p.unit, p.mobile, p.email].filter(Boolean).join('  ·  ')}
+                            {[p.memberNo ? `No. ${p.memberNo}` : '', p.unit, p.mobile, p.email].filter(Boolean).join('  ·  ')}
                           </div>
                         )}
                       </div>
@@ -9712,6 +11594,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                         <label style={{ fontSize: '12px', color: 'var(--muted)' }}>Discount per lesson (£)
                           <input className="input-field" type="number" inputMode="decimal" min="0" step="0.01" placeholder="25" value={subsidyEditor.discountPerLesson} onChange={e => setSubsidyEditor({ ...subsidyEditor, discountPerLesson: e.target.value })} style={{ padding: '11px 13px', fontSize: '14px', marginTop: '4px' }} />
                         </label>
+                        <label style={{ fontSize: '12px', color: 'var(--muted)' }}>Discount per instructional chukka session (£)
+                          <input className="input-field" type="number" inputMode="decimal" min="0" step="0.01" placeholder="10" value={subsidyEditor.discountPerInstructional} onChange={e => setSubsidyEditor({ ...subsidyEditor, discountPerInstructional: e.target.value })} style={{ padding: '11px 13px', fontSize: '14px', marginTop: '4px' }} />
+                        </label>
                         <label style={{ fontSize: '12px', color: 'var(--muted)' }}>Warn when balance falls to (£)
                           <input className="input-field" type="number" inputMode="decimal" min="0" step="0.01" placeholder="100" value={subsidyEditor.lowThreshold} onChange={e => setSubsidyEditor({ ...subsidyEditor, lowThreshold: e.target.value })} style={{ padding: '11px 13px', fontSize: '14px', marginTop: '4px' }} />
                         </label>
@@ -9747,7 +11632,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                                 <span style={{ marginLeft: 'auto', fontWeight: 700, fontSize: '15px', color: low ? 'var(--danger)' : 'var(--burgundy)' }}>£{fmtMoney(bal)}</span>
                               </div>
                               <div style={{ fontSize: '11px', color: 'var(--muted)', marginTop: '3px' }}>
-                                −£{fmtMoney(subsidyDiscount(s))}/lesson &middot; {assigned} player{assigned === 1 ? '' : 's'} &middot; warn ≤ £{fmtMoney(s.lowThreshold)}
+                                {[subsidyDiscount(s) > 0 && `−£${fmtMoney(subsidyDiscount(s))}/lesson`, subsidyInstructional(s) > 0 && `−£${fmtMoney(subsidyInstructional(s))}/instructional session`].filter(Boolean).join(' · ')} &middot; {assigned} player{assigned === 1 ? '' : 's'} &middot; warn ≤ £{fmtMoney(s.lowThreshold)}
                               </div>
                               <div style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
                                 <button onClick={() => topUpSubsidy(s.id)} style={{ background: 'var(--burgundy)', color: 'var(--cream)', border: 'none', padding: '8px 14px', borderRadius: '4px', fontSize: '11px', fontWeight: 600, letterSpacing: '0.5px', textTransform: 'uppercase', cursor: 'pointer' }}>Top up</button>
@@ -9765,24 +11650,41 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
             </div>
           )}
 
-          {activeTab === 'lessons' && captainMode && (
+          {activeTab === 'lessons' && loggedOn && (
             <>
-            {/* Logins are being wired up here first, behind the PIN, so each
-                way in can be tried before members see any of it. Sign-in stays
-                switched off for the app at large — see authFirebase.js. */}
-            <SignInTest auth={auth} handicapOptions={HANDICAP_OPTIONS} linkedPlayer={myPlayer} match={myMatch} providerHintFor={providerHintFor} />
+            {/* The sign-in bench is for trying sign-in while it is dormant;
+                with it live, Home is the way in and the bench has no job. */}
+            {captainMode && !auth.enabled && <SignInTest auth={auth} handicapOptions={HANDICAP_OPTIONS} linkedPlayer={myPlayer} match={myMatch} providerHintFor={providerHintFor} />}
+            {/* A signed-in member books themselves: the same board with the
+                captain's tools off, booking as their own record. */}
+            {!captainMode && (
+              <div style={{ maxWidth: '520px', margin: '0 auto 14px', textAlign: 'center' }}>
+                <div className="label-eyebrow" style={{ marginBottom: '6px' }}>Lessons</div>
+                <div style={{ fontSize: '13px', color: 'var(--muted)', lineHeight: 1.55 }}>
+                  {homePlayer
+                    ? 'Pick a day and a time with the coach. The price shows before you book; card payment is coming soon, so nothing is taken now.'
+                    : 'We haven\u2019t matched your sign-in to the club\u2019s player list yet, so you can see the diary but not book from it. The captain can link you from Players.'}
+                </div>
+              </div>
+            )}
             <LessonsBoard
               slots={lessonSlots}
               onSaveSlots={saveLessonSlots}
               captainMode={captainMode}
-              canBookAsSelf={auth.enabled && !!myPlayer}
-              myPlayer={myPlayer}
+              canBookAsSelf={!!(myPlayer || homePlayer)}
+              myPlayer={homePlayer || myPlayer}
               players={playerDb.filter(p => p.active !== false)}
+              teammates={teammates}
               rates={LESSON_SLOT_RATES}
               quote={quoteLesson}
               onBook={bookLesson}
               onCancelBooking={cancelLessonBooking}
+              onJoinWaiting={joinLessonWaiting}
+              onLeaveWaiting={leaveLessonWaiting}
+              onResolveGroup={resolveShortGroup}
+              grounds={GROUND_OPTIONS}
               clubSessions={CLUB_SESSIONS}
+              focus={lessonsFocus}
               quoteSession={quoteClubSession}
               onBookSession={bookClubSession}
               onOpenTerms={openTerms}
@@ -9797,8 +11699,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
               doc={rateCardDoc}
               ponyLabels={PONY_HIRE_LABELS}
               entryLabels={ENTRY_CATEGORY_LABEL}
-              ownPony={false}
               onSave={saveRateCard}
+              tiers={[['civ', 'Price']]}
+              discounts={MIL_DISCOUNTS}
             />
           )}
 
@@ -9907,7 +11810,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
         </main>
 
         <footer className="app-footer" style={{ textAlign: 'center', paddingTop: '22px', paddingLeft: '20px', paddingRight: '20px', borderTop: '1px solid var(--line)', fontSize: '10px', color: 'var(--muted)', letterSpacing: '2px', textTransform: 'uppercase', background: 'var(--cream-warm)' }}>
-          <div>PoloACT Demo Polo Club · Tidworth, Wiltshire</div>
+          <div>PoloACT Demo Polo Club · Everything here is made up</div>
           <div style={{ marginTop: '4px', fontSize: '9px', opacity: 0.7 }}>© ACT Systems Ltd. 2026</div>
           <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', flexWrap: 'wrap' }}>
             <button
@@ -9965,7 +11868,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
               <>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: 'var(--burgundy)', fontWeight: 600 }}>
                   <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--burgundy)', display: 'inline-block' }} />
-                  {auth.enabled ? 'Scoring unlocked' : 'Captain mode'}
+                  {signInBuild ? 'Scoring unlocked' : 'Captain mode'}
                 </span>
                 <button
                   onClick={lockCaptainMode}
@@ -10054,12 +11957,25 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
         {auth.enabled && (
           <AuthSheet open={authSheetOpen} onClose={() => setAuthSheetOpen(false)} auth={auth} startAt={authSheetStart} handicapOptions={HANDICAP_OPTIONS} linkedPlayer={myPlayer} providerHintFor={providerHintFor} />
         )}
-        {needTerms && !authSheetOpen ? (
+        {/* Home's sign-in. enabled: true makes the real sheet usable while
+            sign-in stays dormant for the app at large — the same trick as the
+            captain's bench (SignInTest.jsx). */}
+        {homeAuth && authInstalled && (
+          <AuthSheet open onClose={() => setHomeAuth(null)} auth={{ ...auth, enabled: true }} startAt={homeAuth}
+            handicapOptions={HANDICAP_OPTIONS} linkedPlayer={myPlayer} providerHintFor={providerHintFor} />
+        )}
+        {needTerms && !actionPage && !homeAuth && !authSheetOpen ? (
           <TermsSheet mode="accept" onAccept={() => window.auth.acceptTerms(TERMS_VERSION)}
             onSignOut={() => { if (window.auth && window.auth.signOut) window.auth.signOut().catch(() => {}); }} />
-        ) : termsOpen ? (
+        ) : termsOpen && !actionPage ? (
           <TermsSheet mode="read" onClose={() => setTermsOpen(false)} onOpenPrivacy={() => { setTermsOpen(false); setPrivacyOpen(true); }} />
         ) : null}
+        {actionPage && (
+          <AuthActionPage action={actionPage}
+            ready={(auth.methods || []).length > 0 && !!(window.auth && window.auth.checkResetCode)}
+            onDone={() => closeActionPage(null)}
+            onRequestNew={() => closeActionPage(actionPage.mode === 'resetPassword' ? 'reset' : 'signin')} />
+        )}
         {pinModalOpen && (
           <div className="share-backdrop" onClick={() => setPinModalOpen(false)}>
             <div className="share-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '340px' }}>
@@ -10069,7 +11985,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
               </div>
               <div className="share-body">
                 <p style={{ margin: '0 0 16px', fontSize: '13px', color: 'var(--muted)', lineHeight: 1.55, textAlign: 'center' }}>
-                  {auth.enabled ? 'Enter the 4-digit captain PIN to unlock live scoring.' : 'Enter the 4-digit captain PIN to unlock team management.'}
+                  {signInBuild ? 'Enter the 4-digit captain PIN to unlock live scoring.' : 'Enter the 4-digit captain PIN to unlock team management.'}
                 </p>
                 <input
                   type="password"
@@ -10128,126 +12044,51 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
           </div>
         )}
 
-        {/* Privacy notice modal */}
-        {privacyOpen && (
-          <div className="share-backdrop" onClick={() => setPrivacyOpen(false)}>
-            <div
-              className="share-modal"
-              onClick={(e) => e.stopPropagation()}
-              style={{ maxWidth: '520px', maxHeight: '85vh', display: 'flex', flexDirection: 'column' }}
-            >
-              <div className="share-head">
-                <h3>Privacy notice</h3>
-                <button className="share-close" onClick={() => setPrivacyOpen(false)} aria-label="Close">×</button>
-              </div>
-              <div
-                className="share-body"
-                style={{
-                  overflowY: 'auto',
-                  fontSize: '13px',
-                  lineHeight: 1.6,
-                  color: 'var(--ink)',
-                  textAlign: 'left',
-                  paddingRight: '4px',
-                }}
-              >
-                <p style={{ marginTop: 0, fontSize: '11px', color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '1.5px' }}>
-                  Last updated: May 2026
-                </p>
-                <p>
-                  This notice explains how the Committee of PoloACT Demo Polo Club handles your personal information when you use this Wednesday Chukkas booking page. We aim to comply with UK GDPR and the Data Protection Act 2018.
-                </p>
+        {/* Privacy notice: the same sheet as the terms, from privacy.js */}
+        {privacyOpen && !actionPage && (
+          <TermsSheet doc="privacy" onClose={() => setPrivacyOpen(false)} onOpenTerms={() => { setPrivacyOpen(false); setTermsOpen(true); }} />
+        )}
 
-                <h4 style={{ marginBottom: '4px', fontFamily: "'Fraunces', serif", fontSize: '15px' }}>Who we are</h4>
-                <p style={{ marginTop: 0 }}>
-                  The Committee of PoloACT Demo Polo Club, Tidworth, Wiltshire is the data controller for the information you provide via this page. For any privacy queries — including requests to access, correct or delete your data — contact the Club Captain.
-                </p>
-
-                <h4 style={{ marginBottom: '4px', fontFamily: "'Fraunces', serif", fontSize: '15px' }}>What we collect</h4>
-                <ul style={{ marginTop: 0, paddingLeft: '18px' }}>
-                  <li>Your name (when you sign up to play or register interest in a fixture)</li>
-                  <li>Your mobile number (optional — only if you choose to give it)</li>
-                  <li>Your polo handicap</li>
-                  <li>How many chukkas you'd like to play, and your earliest available start time</li>
-                </ul>
-
-                <h4 style={{ marginBottom: '4px', fontFamily: "'Fraunces', serif", fontSize: '15px' }}>Why we collect it</h4>
-                <p style={{ marginTop: 0 }}>
-                  Solely to organise Wednesday chukkas and 2026 club fixtures. The Captain uses your details to draw balanced teams and chukka schedules, contact you about your booking when necessary, and track who is interested in upcoming matches. Our lawful basis for processing is <strong>legitimate interest</strong> — coordinating member play at a sports club — under Article 6(1)(f) of UK GDPR.
-                </p>
-
-                <h4 style={{ marginBottom: '4px', fontFamily: "'Fraunces', serif", fontSize: '15px' }}>Where it's stored</h4>
-                <p style={{ marginTop: 0 }}>
-                  Data is stored in Google Cloud Firestore, hosted within the EU region. Google Cloud Platform is a UK GDPR-compliant processor that publishes its own data protection terms. We do not transfer your data outside the EU/UK in normal operation.
-                </p>
-
-                <h4 style={{ marginBottom: '4px', fontFamily: "'Fraunces', serif", fontSize: '15px' }}>Who can see it</h4>
-                <ul style={{ marginTop: 0, paddingLeft: '18px' }}>
-                  <li><strong>Mobile numbers</strong> are visible only to the Captain (PIN-protected)</li>
-                  <li><strong>Names and handicaps</strong> on the roster are visible to anyone with the page URL — this is intentional, so members can see who's signed up</li>
-                  <li>The Captain can see and edit everything via the PIN-gated management view</li>
-                </ul>
-
-                <h4 style={{ marginBottom: '4px', fontFamily: "'Fraunces', serif", fontSize: '15px' }}>How long we keep it</h4>
-                <p style={{ marginTop: 0 }}>
-                  Roster entries are overwritten when the Captain clears the roster for the next week. The members directory (names + handicaps for autofill) is retained while this booking page is in use. Fixture interest data is retained until the end of the 2026 season. You can request earlier deletion at any time.
-                </p>
-
-                <h4 style={{ marginBottom: '4px', fontFamily: "'Fraunces', serif", fontSize: '15px' }}>Your rights</h4>
-                <p style={{ marginTop: 0, marginBottom: '4px' }}>
-                  Under UK GDPR you have the right to:
-                </p>
-                <ul style={{ marginTop: 0, paddingLeft: '18px' }}>
-                  <li>Access the personal data we hold about you</li>
-                  <li>Have inaccurate data corrected</li>
-                  <li>Request deletion of your data</li>
-                  <li>Object to processing or restrict it</li>
-                  <li>Lodge a complaint with the UK Information Commissioner's Office at{' '}
-                    <a href="https://ico.org.uk" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--burgundy)' }}>ico.org.uk</a>
-                  </li>
-                </ul>
-                <p>
-                  To exercise any of these rights, ask the Club Captain to remove or amend your details — typically done in person at the club or via WhatsApp.
-                </p>
-
-                <h4 style={{ marginBottom: '4px', fontFamily: "'Fraunces', serif", fontSize: '15px' }}>Cookies and tracking</h4>
-                <p style={{ marginTop: 0 }}>
-                  This page does not set tracking cookies or run analytics. We use your browser's session storage only to remember whether you've entered the Captain PIN (cleared automatically when you close the tab).
-                </p>
-
-                <h4 style={{ marginBottom: '4px', fontFamily: "'Fraunces', serif", fontSize: '15px' }}>Children</h4>
-                <p style={{ marginTop: 0 }}>
-                  This page is intended for use by polo-playing members of the club, who are typically adults. If a member under 18 wishes to sign up, a parent or guardian should do so on their behalf or contact the Captain directly.
-                </p>
-
-                <h4 style={{ marginBottom: '4px', fontFamily: "'Fraunces', serif", fontSize: '15px' }}>Changes to this notice</h4>
-                <p style={{ marginTop: 0 }}>
-                  We may update this notice from time to time. The "Last updated" date at the top reflects the most recent version. Material changes will be communicated to members via the WhatsApp group.
-                </p>
-              </div>
-              <div style={{ padding: '14px 18px', borderTop: '1px solid var(--line)' }}>
-                <button
-                  onClick={() => setPrivacyOpen(false)}
-                  style={{
-                    width: '100%',
-                    background: '#6b1f2a',
-                    color: '#f4ecd8',
-                    border: 'none',
-                    padding: '12px 14px',
-                    borderRadius: '4px',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    letterSpacing: '0.06em',
-                    textTransform: 'uppercase',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Close
-                </button>
+        {/* Draw table: set one rider's side for one chukka */}
+        {cellPick && captainMode && schedule && schedule.chukkas[cellPick.idx] && (() => {
+          const ck = schedule.chukkas[cellPick.idx];
+          const p = players.find(x => x.id === cellPick.playerId);
+          if (!p) return null;
+          const side = ck.teamA.some(x => x.id === p.id) ? 'A' : ck.teamB.some(x => x.id === p.id) ? 'B' : null;
+          const set = (v) => { setChukkaCell(cellPick.idx, p.id, v); setCellPick(null); };
+          const opts = [
+            { v: 'A', label: 'Blue', n: ck.teamA.length, cls: 'pick-blue' },
+            { v: 'B', label: 'White', n: ck.teamB.length, cls: 'pick-two' },
+          ];
+          return (
+            <div className="share-backdrop" onClick={() => setCellPick(null)}>
+              <div className="share-modal cell-sheet" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '360px' }}>
+                <div className="share-head">
+                  <h3>{p.name} · Chukka {ck.number}</h3>
+                  <button className="share-close" onClick={() => setCellPick(null)} aria-label="Close">×</button>
+                </div>
+                <div className="share-body">
+                  <div style={{ fontSize: '12px', color: 'var(--muted)', marginBottom: '12px' }}>
+                    {ck.time} · Blue {ck.teamA.length} ({fmtH(ck.sumA)}) v White {ck.teamB.length} ({fmtH(ck.sumB)})
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                    {opts.map(o => (
+                      <button key={o.v} type="button" className={`cell-pick ${o.cls}${side === o.v ? ' on' : ''}`}
+                        aria-pressed={side === o.v} onClick={() => set(o.v)}>
+                        {o.label}{side === o.v ? ' ✓' : ''}
+                        <small>{o.n} playing</small>
+                      </button>
+                    ))}
+                  </div>
+                  <button type="button" className={`cell-pick pick-out${side === null ? ' on' : ''}`}
+                    aria-pressed={side === null} onClick={() => set(null)} style={{ width: '100%', marginTop: '10px' }}>
+                    Not playing this chukka{side === null ? ' ✓' : ''}
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Confirmation modal — used for destructive actions (Clear roster, Replace roster) */}
         {confirmModal && (

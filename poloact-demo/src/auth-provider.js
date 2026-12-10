@@ -11,3 +11,12 @@ export async function installAuth() {
   const { installLocalAuth } = await import('./authLocal');
   return installLocalAuth();
 }
+
+// The shared app asks for its sign-in provider when Home opens (TPPC loads
+// its authFirebase.js there; resync-from-tppc.mjs points that call here).
+// The demo installed its provider at boot, before the app rendered, so there
+// is nothing left to load — and this file, unlike authFirebase.js, is safe to
+// import in browser-only mode. SIGN_IN_LIVE tells the Lessons tab's sign-in
+// bench that sign-in really is on here.
+export const SIGN_IN_LIVE = true;
+export const installClubAuth = () => Promise.resolve(window.auth);

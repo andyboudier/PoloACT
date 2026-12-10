@@ -41,6 +41,10 @@ const provider = {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw { code: 'auth/invalid-email' };
     if (!password) throw { code: 'auth/wrong-password' };
     if (!state.accounts[e]) state.accounts[e] = { email: e, profile: null };
+    // Signed in with a password, so the account has one (Your profile offers
+    // "Change password" rather than "Add a password").
+    const acc = state.accounts[e];
+    acc.providers = Array.from(new Set([...(acc.providers || []), 'password']));
     become(e);
   },
   async createAccount(email, password) {
@@ -48,7 +52,7 @@ const provider = {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw { code: 'auth/invalid-email' };
     if (!password || password.length < 6) throw { code: 'auth/weak-password' };
     if (state.accounts[e]) throw { code: 'auth/email-already-in-use' };
-    state.accounts[e] = { email: e, profile: null };
+    state.accounts[e] = { email: e, profile: null, providers: ['password'] };
     become(e);
   },
   async sendPasswordReset() { /* nothing to reset in the browser stand-in */ },
@@ -119,6 +123,38 @@ const provider = {
     const acc = state.accounts[lower(email)];
     return acc ? (acc.providers || []) : [];
   },
+  // The member's own picture (Home → Your profile): a small data URL, 'none'
+  // for initials, or '' for the sign-in's own. Apart from saveProfile, as in
+  // the real provider, so it never moves `updated`.
+  async savePhoto(photo) {
+    if (!state.current) throw new Error('Sign in first.');
+    const value = String(photo || '');
+    if (value && value !== 'none' && !/^data:image\/(jpeg|png|webp);base64,/.test(value)) throw new Error('That is not a picture.');
+    if (value.length > 300000) throw new Error('That picture is too large.');
+    const acc = state.accounts[state.current];
+    acc.profile = { ...(acc.profile || {}), photo: value };
+    persist(); sync();
+  },
+  // Any password opens a stand-in account, so there is nothing to store —
+  // but the same rule as the real provider, so the screen behaves the same.
+  async changePassword(newPassword) {
+    if (!state.current) throw new Error('Sign in first.');
+    if (String(newPassword || '').length < 8) throw new Error('Use at least 8 characters.');
+    const acc = state.accounts[state.current];
+    acc.providers = Array.from(new Set([...(acc.providers || []), 'password']));
+    persist(); sync();
+  },
+  // Delete my account: the app's before(uid) unlinks the club's player
+  // record first, then the account goes and the visitor is signed out.
+  async deleteAccount({ before } = {}) {
+    if (!state.current) throw new Error('Sign in first.');
+    const e = state.current;
+    if (before) await before('local:' + e);
+    delete state.accounts[e];
+    state.admins = state.admins.filter((a) => a !== e);
+    state.current = null;
+    persist(); sync();
+  },
   async listAdmins() { return [...state.admins]; },
   async setAdmins(emails) {
     if (provider.role !== 'admin') throw new Error('Only an admin can change the admins.');
@@ -132,6 +168,9 @@ function sync() {
   const acc = state.current ? state.accounts[state.current] : null;
   provider.user = acc ? { uid: 'local:' + acc.email, email: acc.email, displayName: acc.displayName || '', providers: acc.providers || [] } : null;
   provider.profile = acc ? acc.profile : null;
+  // Read at once from the browser, so the profile is always loaded — the
+  // booking-terms prompt waits on this.
+  provider.profileReady = !!acc;
   provider.role = !acc ? 'anon'
     : (fixed.includes(acc.email) || state.admins.includes(acc.email)) ? 'admin'
     : 'member';
