@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
+import ArenaRollPicker from './ArenaRollPicker';
 
 // ── Desktop chukka board ────────────────────────────────────────────────────
 // A three-pane workspace for running a club chukka day on a laptop: the day's
@@ -44,11 +45,16 @@ export default function ChukkaBoard({
   published, setPublished, bookingClosed, manualClosed, toggleManualClosed,
   // Settings
   onThrowIn, onGround,
+  // The arena roll: the day's setting (null off the arena) and the rolls that
+  // fall inside the current draw, each { after, mins, from, to }.
+  arenaRoll = null, onArenaRoll, rollsInDraw = [],
   // Roster edits
   adjustChukkas, removePlayer, toggleVip, toggleNoConsecutive, togglePonyHire,
   movePlayer, sortByChukkas, updateAvail,
   // Draw edits
   setCell, onGenerate, onClearDraw,
+  // A draw built by hand: start with empty chukkas, and add or take off one
+  onManualDraw, suggestedChukkas = 4, onAddChukka, onRemoveChukka,
   // Exports and snapshots
   onWhatsApp, onXLSX, onPNG, rosterBackups = [], loadBackups, restoreBackup,
   // The sign-up form, wired straight to the phone's handleAdd
@@ -56,6 +62,7 @@ export default function ChukkaBoard({
   error, onClose,
 }) {
   const [view, setView] = useState('cards'); // 'cards' | 'grid'
+  const [manualN, setManualN] = useState('');
   const [expanded, setExpanded] = useState(null); // roster row open for detail
   const [showBackups, setShowBackups] = useState(false);
   const [dropTarget, setDropTarget] = useState(null); // `${chukkaIdx}:${side}`
@@ -68,6 +75,8 @@ export default function ChukkaBoard({
   // Worst handicap gap between the two sides in any one chukka, and the number
   // of times someone who asked not to play back-to-back was given back-to-back
   // anyway. Both recompute from the draw, so hand edits show up immediately.
+  // The arena roll that follows chukka n, if any.
+  const rollAfter = (n) => rollsInDraw.find(r => r.after === n) || null;
   const stats = useMemo(() => {
     let worst = 0;
     chukkas.forEach(ck => { worst = Math.max(worst, Math.abs(ck.sumA - ck.sumB)); });
@@ -298,6 +307,19 @@ export default function ChukkaBoard({
                   : 'Everyone is signed up. Draw the teams to build the day.'}
               </p>
               {players.length >= 4 && <button onClick={onGenerate} style={S.btnGold}>Draw the teams</button>}
+              {onManualDraw && (
+                <div style={S.manualRow}>
+                  <span>or build it by hand:</span>
+                  <select value={manualN || String(suggestedChukkas)} onChange={e => setManualN(e.target.value)}
+                    aria-label="How many chukkas" style={S.manualSel}>
+                    {Array.from({ length: 12 }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n} chukka{n === 1 ? '' : 's'}</option>)}
+                  </select>
+                  <button onClick={() => onManualDraw(manualN || suggestedChukkas)} style={S.btnLine}>Start an empty draw</button>
+                </div>
+              )}
+              {onManualDraw && (
+                <p style={{ ...S.hint, marginTop: 10 }}>Then drag riders onto the sides, use the ＋ chips under each chukka, or click cells in the player grid.</p>
+              )}
             </div>
           ) : (
             <>
@@ -325,8 +347,16 @@ export default function ChukkaBoard({
               {view === 'cards' ? (
                 chukkas.map((ck, idx) => {
                   const diff = Math.abs(ck.sumA - ck.sumB);
+                  const roll = rollAfter(ck.number - 1);
                   return (
-                    <div key={ck.idx} style={S.card}>
+                    <React.Fragment key={ck.idx}>
+                    {roll && (
+                      <div style={S.roll} role="note">
+                        <b style={S.rollLabel}>Arena roll</b>
+                        <span>{roll.from}–{roll.to} · {roll.mins} min</span>
+                      </div>
+                    )}
+                    <div style={S.card}>
                       <div style={S.cardHead}>
                         <span style={S.ckNo}>Chukka {ck.number}</span>
                         <span style={S.ckTime}>{ck.time}</span>
@@ -385,6 +415,7 @@ export default function ChukkaBoard({
                         ))}
                       </div>
                     </div>
+                    </React.Fragment>
                   );
                 })
               ) : (
@@ -395,16 +426,26 @@ export default function ChukkaBoard({
                         <tr>
                           <th style={{ ...S.th, ...S.thName }}>Rider</th>
                           <th style={S.th}>H</th>
-                          {chukkas.map(ck => (
-                            <th key={ck.idx} style={S.th}>
-                              {ck.number}<small style={S.thTime}>{ck.time}</small>
-                            </th>
-                          ))}
+                          {chukkas.map(ck => {
+                            const roll = rollAfter(ck.number);
+                            return (
+                              <React.Fragment key={ck.idx}>
+                                <th style={S.th}>
+                                  {ck.number}<small style={S.thTime}>{ck.time}</small>
+                                </th>
+                                {roll && (
+                                  <th style={{ ...S.th, ...S.thRoll }} title={`Arena roll ${roll.from}–${roll.to}`}>
+                                    🚜<small style={S.thTime}>{roll.from}</small>
+                                  </th>
+                                )}
+                              </React.Fragment>
+                            );
+                          })}
                           <th style={S.th}>Ck</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {players.map(p => {
+                        {players.map((p, row) => {
                           const clash = stats.clashIds.has(p.id);
                           const got = drawn.get(p.id) || 0;
                           return (
@@ -416,13 +457,22 @@ export default function ChukkaBoard({
                               {chukkas.map((ck, idx) => {
                                 const s = sideOf(ck, p.id);
                                 const next = s === 'A' ? 'B' : s === 'B' ? null : 'A';
+                                const roll = rollAfter(ck.number);
                                 return (
-                                  <td key={ck.idx}
-                                    onClick={() => setCell(idx, p.id, next)}
-                                    title={s ? `${p.name} — ${s === 'A' ? 'Blue' : 'White'}. Click to move to ${next === 'B' ? 'White' : next === 'A' ? 'Blue' : 'out'}.` : `Put ${p.name} into chukka ${ck.number} on Blue`}
-                                    style={{ ...S.tdCell, ...(s === 'A' ? S.cellA : s === 'B' ? S.cellB : null) }}>
-                                    {s === 'A' ? 'B' : s === 'B' ? 'W' : ''}
-                                  </td>
+                                  <React.Fragment key={ck.idx}>
+                                    <td
+                                      onClick={() => setCell(idx, p.id, next)}
+                                      title={s ? `${p.name} — ${s === 'A' ? 'Blue' : 'White'}. Click to move to ${next === 'B' ? 'White' : next === 'A' ? 'Blue' : 'out'}.` : `Put ${p.name} into chukka ${ck.number} on Blue`}
+                                      style={{ ...S.tdCell, ...(s === 'A' ? S.cellA : s === 'B' ? S.cellB : null) }}>
+                                      {s === 'A' ? 'B' : s === 'B' ? 'W' : ''}
+                                    </td>
+                                    {/* The roll: one column, its time at the head, no play in it. */}
+                                    {roll && row === 0 && (
+                                      <td rowSpan={players.length + 2} style={S.tdRoll} aria-label={`Arena roll ${roll.from} to ${roll.to}`}>
+                                        <span style={S.rollWord}>Roll</span>
+                                      </td>
+                                    )}
+                                  </React.Fragment>
                                 );
                               })}
                               <td style={{ ...S.tdFoot, ...(got < p.chukkas ? S.tdShort : null) }}>{got}/{p.chukkas}</td>
@@ -433,9 +483,12 @@ export default function ChukkaBoard({
                           <td style={{ ...S.tdName, ...S.tdFootName }}>Handicap each side</td>
                           <td style={S.tdH} />
                           {chukkas.map(ck => (
-                            <td key={ck.idx} style={{ ...S.tdFoot, ...(ck.sumA === ck.sumB ? S.tdEven : null) }}>
-                              {fmtH(ck.sumA)}/{fmtH(ck.sumB)}
-                            </td>
+                            <React.Fragment key={ck.idx}>
+                              <td style={{ ...S.tdFoot, ...(ck.sumA === ck.sumB ? S.tdEven : null) }}>
+                                {fmtH(ck.sumA)}/{fmtH(ck.sumB)}
+                              </td>
+                              {rollAfter(ck.number) && !players.length && <td rowSpan={2} style={S.tdRoll} />}
+                            </React.Fragment>
                           ))}
                           <td style={S.tdFoot} />
                         </tr>
@@ -462,6 +515,9 @@ export default function ChukkaBoard({
               )}
 
               <div style={S.addRow}>
+                {onAddChukka && <button onClick={onAddChukka} disabled={chukkas.length >= 12} style={S.btnLine}>＋ Add a chukka</button>}
+                {onRemoveChukka && <button onClick={onRemoveChukka} disabled={chukkas.length <= 1} style={S.btnLine}>Remove chukka {chukkas.length}</button>}
+                <div style={{ flex: 1 }} />
                 <button onClick={onClearDraw} style={S.btnDanger}>Clear the draw</button>
               </div>
             </>
@@ -485,9 +541,14 @@ export default function ChukkaBoard({
             </Field>
             <div style={S.hint}>
               {(ground || '').trim().toLowerCase() === 'arena'
-                ? 'The arena draws 3 a side.'
+                ? 'The arena draws 3 a side, on arena handicaps where a player has one.'
                 : 'Grass draws 4 a side.'}
             </div>
+            {arenaRoll && onArenaRoll && (
+              <div style={{ margin: '4px 0 10px' }}>
+                <ArenaRollPicker roll={arenaRoll} onChange={onArenaRoll} compact />
+              </div>
+            )}
             <label style={S.check}>
               <input type="checkbox" checked={!!manualClosed} onChange={toggleManualClosed} style={S.cbox} />
               Close sign-ups — the day is full
@@ -622,7 +683,7 @@ const styles = {
   detailRow: { display: 'flex', alignItems: 'center', gap: 6 },
 
   top: { position: 'sticky', top: 0, zIndex: 6, background: 'var(--cream)', padding: '14px 0 10px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' },
-  ttl: { fontFamily: "'Fraunces', Georgia, serif", fontSize: 20, margin: 0, fontWeight: 600 },
+  ttl: { fontFamily: "'Fraunces', Georgia, serif", fontSize: 20, margin: 0, fontWeight: 600, color: '#1c1612' },
   sub: { fontSize: 11.5, color: 'var(--muted)' },
   seg: { display: 'inline-flex', border: '1px solid var(--line)', borderRadius: 7, overflow: 'hidden' },
   segBtn: { font: 'inherit', fontSize: 11.5, fontWeight: 600, padding: '6px 13px', border: 0, background: '#fff', color: 'var(--muted)', cursor: 'pointer' },
@@ -630,7 +691,9 @@ const styles = {
 
   stats: { display: 'flex', gap: 18, padding: '12px 0 14px', flexWrap: 'wrap' },
   stat: { display: 'flex', flexDirection: 'column', gap: 1 },
-  statN: { fontSize: 19, fontWeight: 700, lineHeight: 1, fontVariantNumeric: 'tabular-nums' },
+  // The centre canvas is light in every theme, so text set on it directly is
+  // dark rather than inherited (the dark theme's inherited text is cream).
+  statN: { fontSize: 19, fontWeight: 700, lineHeight: 1, fontVariantNumeric: 'tabular-nums', color: '#1c1612' },
   statL: { fontSize: 10, letterSpacing: '1.2px', textTransform: 'uppercase', color: 'var(--muted)', fontWeight: 600 },
   statGood: { color: '#2e6f4e' },
   statBad: { color: 'var(--danger)' },
@@ -638,6 +701,11 @@ const styles = {
   warn: { marginBottom: 10, padding: '10px 12px', background: '#fdf4e6', border: '1px solid #e8d5a0', borderRadius: 6, fontSize: 12, color: '#8a5a1a', lineHeight: 1.5 },
   warnSub: { fontSize: 11, opacity: 0.85, marginTop: 3 },
 
+  roll: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, margin: '-2px 0 10px', padding: '7px 12px', border: '1px dashed var(--line)', borderRadius: 9, fontSize: 12, color: 'var(--muted)' },
+  thRoll: { background: 'var(--burgundy-deep, var(--burgundy))', width: 34 },
+  tdRoll: { background: '#ece4d2', border: '1px solid var(--line)', textAlign: 'center', verticalAlign: 'middle', width: 34, padding: 0 },
+  rollWord: { writingMode: 'vertical-rl', textOrientation: 'upright', letterSpacing: '3px', fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#1c1612' },
+  rollLabel: { fontSize: 10.5, fontWeight: 700, letterSpacing: '1.4px', textTransform: 'uppercase', color: 'var(--gold)' },
   card: { background: '#fff', border: '1px solid var(--line)', borderRadius: 9, marginBottom: 10 },
   cardHead: { display: 'flex', alignItems: 'center', gap: 9, padding: '8px 13px', borderBottom: '1px solid var(--line)' },
   ckNo: { fontFamily: "'Fraunces', Georgia, serif", fontSize: 15, fontWeight: 600 },
@@ -652,7 +720,9 @@ const styles = {
   sides: { display: 'grid', gridTemplateColumns: '1fr 46px 1fr', padding: '11px 13px 4px' },
   sideBox: { border: '1px solid var(--line)', borderRadius: 8, padding: '8px 10px', minHeight: 92 },
   sideA: { background: 'var(--blue)', color: '#fff', borderColor: 'var(--blue)' },
-  sideB: { background: 'var(--white-team)', borderColor: 'var(--white-team-border)' },
+  // The White side is a pale fill in every theme, so its text is set dark here
+  // rather than inherited — on the dark theme it inherited cream, white on white.
+  sideB: { background: 'var(--white-team)', color: '#1c1612', borderColor: 'var(--white-team-border)' },
   sideOver: { boxShadow: 'inset 0 0 0 2px var(--gold-bright)' },
   sideHead: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 700, letterSpacing: '1px', textTransform: 'uppercase', marginBottom: 7 },
   sideSum: { fontSize: 11.5, fontWeight: 700, letterSpacing: 0, fontVariantNumeric: 'tabular-nums' },
@@ -681,7 +751,7 @@ const styles = {
   tdH: { textAlign: 'center', width: 38, color: 'var(--muted)', fontSize: 11.5, border: '1px solid var(--line)', fontVariantNumeric: 'tabular-nums' },
   tdCell: { textAlign: 'center', width: 52, height: 32, cursor: 'pointer', fontWeight: 700, fontSize: 11, border: '1px solid var(--line)' },
   cellA: { background: 'var(--blue)', color: '#fff' },
-  cellB: { background: 'var(--white-team)', color: 'var(--ink)', boxShadow: 'inset 0 0 0 1px var(--white-team-border)' },
+  cellB: { background: 'var(--white-team)', color: '#1c1612', boxShadow: 'inset 0 0 0 1px var(--white-team-border)' },
   tdFoot: { textAlign: 'center', fontSize: 11, color: 'var(--muted)', border: '1px solid var(--line)', fontVariantNumeric: 'tabular-nums' },
   tdEven: { color: '#2e6f4e' },
   tdShort: { color: 'var(--danger)', fontWeight: 700 },
@@ -710,6 +780,9 @@ const styles = {
   inpSm: { font: 'inherit', fontSize: 11.5, padding: '4px 6px', border: '1px solid var(--line)', borderRadius: 5, background: '#fff', color: 'var(--ink)' },
 
   btnGold: { font: 'inherit', fontSize: 12, fontWeight: 600, padding: '7px 13px', borderRadius: 6, border: '1px solid var(--gold-bright)', background: 'var(--gold-bright)', color: 'var(--ink)', cursor: 'pointer' },
+  btnLine: { font: 'inherit', fontSize: 12, fontWeight: 600, padding: '7px 13px', borderRadius: 6, border: '1px solid #c8b890', background: 'transparent', color: '#1c1612', cursor: 'pointer' },
+  manualRow: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, flexWrap: 'wrap', marginTop: 14, fontSize: 12, color: 'var(--muted)' },
+  manualSel: { font: 'inherit', fontSize: 12, padding: '6px 8px', border: '1px solid var(--line)', borderRadius: 6, background: '#fff', color: 'var(--ink)' },
   btnGhost: { font: 'inherit', fontSize: 12, fontWeight: 600, padding: '7px 13px', borderRadius: 6, border: '1px solid rgba(250,249,247,0.3)', background: 'transparent', color: 'var(--cream)', cursor: 'pointer' },
   btnWide: { font: 'inherit', fontSize: 12, fontWeight: 600, padding: '7px 13px', borderRadius: 6, border: '1px solid var(--line)', background: '#fff', color: 'var(--ink)', cursor: 'pointer', width: '100%', marginBottom: 7 },
   btnDanger: { font: 'inherit', fontSize: 11, padding: '6px 11px', borderRadius: 6, border: '1px solid var(--danger)', background: 'transparent', color: 'var(--danger)', cursor: 'pointer' },
