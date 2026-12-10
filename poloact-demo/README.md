@@ -213,7 +213,21 @@ names, and leaves the files that *are* the demo — `storage-local.js`,
 `demoSeed.js`, `demoReset.js`, `demoConfig.js`, `firebase.js`, the auth
 providers, `DemoChrome.jsx`, `main.jsx`, `index.html`, `vite.config.js` —
 alone. If TPPC has moved an anchor the script stops and names it rather than
-half-rebranding.
+half-rebranding; it also stops if a file in its list has gone from TPPC. When
+TPPC adds a module, add it to `SHARED` in the script or Vite cannot resolve it.
+
+The club's name, place, crest and dark palette are one block in `terms.js`
+(`TERMS_CLUB`) and the privacy contact details one in `privacy.js`
+(`PRIVACY_CLUB`). The script swaps both for the demo's, which rebrands Home,
+the dark theme, the booking terms, the privacy notice and the public pages
+`public/privacy.html`, `terms.html` and `delete-account.html` — those are
+written from the two files by `scripts/legal-pages.mjs` (copied from TPPC) on
+every `npm run build`, so edit the `.js`, never the `.html`.
+
+Three things the clubs have and the demo does not, handled by the copy:
+sign-in is installed at boot (the app's own loader is pointed at
+`auth-provider.js`), booking emails are switched off (no server for
+`/api/booking-email`), and web push stays off because no VAPID key is set.
 
 ## Rebranding
 
